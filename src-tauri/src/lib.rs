@@ -1,0 +1,719 @@
+mod db;
+mod server;
+mod settings;
+mod sound;
+mod timer;
+mod tray;
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use serde::Serialize;
+use tauri::{AppHandle, DragDropEvent, Emitter, LogicalSize, Manager, State, WebviewWindow, WindowEvent};
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+use tauri_plugin_notification::NotificationExt;
+
+use db::{Db, ImportedBackground, SavedMusic, Stats, Task};
+use settings::Settings;
+use timer::{Ended, Phase, Status, Timer};
+
+struct Core {
+    timer: Timer,
+    settings: Settings,
+    db: Db,
+    active_task: Option<i64>,
+    /// Shortcuts another program already holds, or that are not valid.
+    shortcut_errors: Vec<String>,
+}
+
+struct App {
+    core: Mutex<Core>,
+    sound: sound::Player,
+    tray: tray::Tray,
+    window: Mutex<WindowMode>,
+    media_dir: PathBuf,
+    server: String,
+}
+
+impl App {
+    fn core(&self) -> MutexGuard<'_, Core> {
+        self.core.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Mode {
+    Normal,
+    Focus,
+    Mini,
+}
+
+struct WindowMode {
+    mode: Mode,
+    /// Size, position and maximised state to go back to after mini mode.
+    before: Option<(tauri::PhysicalSize<u32>, tauri::PhysicalPosition<i32>, bool)>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Snapshot {
+    phase: Phase,
+    status: Status,
+    remaining_ms: i64,
+    duration_ms: i64,
+    ends_at: Option<i64>,
+    round: u32,
+    rounds: u32,
+    active_task: Option<i64>,
+}
+
+impl Snapshot {
+    /// Rounded up, so a session shows its full length first and 0:00 only at the end.
+    fn shown_secs(&self) -> i64 {
+        (self.remaining_ms + 999) / 1000
+    }
+
+    fn label(&self) -> &'static str {
+        phase_name(self.phase)
+    }
+}
+
+fn phase_name(p: Phase) -> &'static str {
+    match p {
+        Phase::Focus => "Focus",
+        Phase::ShortBreak => "Short break",
+        Phase::LongBreak => "Long break",
+    }
+}
+
+impl Core {
+    fn snapshot(&self) -> Snapshot {
+        let now = now_ms();
+        Snapshot {
+            phase: self.timer.phase,
+            status: self.timer.status,
+            remaining_ms: self.timer.remaining(now),
+            duration_ms: self.timer.duration_ms,
+            ends_at: self.timer.ends_at(),
+            round: self.timer.round(self.settings.rounds),
+            rounds: self.settings.rounds,
+            active_task: self.active_task,
+        }
+    }
+
+    fn save_timer(&self) {
+        log(self.db.set("timer", &self.timer));
+        log(self.db.set("active_task", &self.active_task));
+    }
+}
+
+/// Wall-clock time. It keeps moving during sleep, unlike monotonic clocks on macOS.
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+fn log<T, E: std::fmt::Display>(r: Result<T, E>) -> Option<T> {
+    r.map_err(|e| eprintln!("tidemark: {e}")).ok()
+}
+
+type Res<T> = Result<T, String>;
+
+fn text<E: std::fmt::Display>(e: E) -> String {
+    e.to_string()
+}
+
+pub enum Action {
+    Toggle,
+    Skip,
+    Reset,
+}
+
+/// The one way the timer changes, whether from the window, tray or a shortcut.
+pub fn act(app: &AppHandle, action: Action) {
+    let state = app.state::<App>();
+    let (snapshot, ended) = {
+        let mut core = state.core();
+        let (now, plan) = (now_ms(), core.settings.plan());
+        // If the session ran out just before the click, it still counts.
+        let mut ended = core.timer.tick(now, &plan);
+        if ended.is_none() {
+            match action {
+                Action::Toggle => core.timer.toggle(now),
+                Action::Reset => core.timer.reset(&plan),
+                Action::Skip => ended = core.timer.skip(now, &plan),
+            }
+        }
+        store(&core, ended.as_ref());
+        (core.snapshot(), ended)
+    };
+    publish(app, &snapshot);
+    if let Some(e) = ended {
+        announce(app, &e, &snapshot);
+    }
+}
+
+fn store(core: &Core, ended: Option<&Ended>) {
+    // A few seconds of an instantly skipped session is not worth keeping.
+    if let Some(e) = ended.filter(|e| e.completed || e.active_ms >= 60_000) {
+        log(core.db.record(e, core.active_task));
+    }
+    core.save_timer();
+}
+
+fn publish(app: &AppHandle, s: &Snapshot) {
+    let _ = app.emit("timer", s);
+    app.state::<App>().tray.update(s);
+    activity::set_running(s.status == Status::Running);
+}
+
+fn announce(app: &AppHandle, ended: &Ended, next: &Snapshot) {
+    let _ = app.emit("session-ended", ended.completed);
+    if !ended.completed {
+        return;
+    }
+    let state = app.state::<App>();
+    let (notify, sound, volume) = {
+        let s = &state.core().settings;
+        (s.notify, s.sound.clone(), s.sound_volume)
+    };
+    state.sound.play(&sound, volume);
+    if notify {
+        let mins = next.duration_ms / 60_000;
+        let started = next.status == Status::Running;
+        let (title, body) = match (ended.phase, next.phase) {
+            (Phase::Focus, Phase::LongBreak) => ("Focus done", format!("Take a long break, {mins} min.")),
+            (Phase::Focus, _) => ("Focus done", format!("Take a break, {mins} min.")),
+            _ => ("Break over", format!("Next focus is {mins} min.")),
+        };
+        let body = if started { format!("{body} It has started.") } else { body };
+        log(app.notification().builder().title(title).body(body).show());
+    }
+}
+
+/// Checks the clock often, but only tells the window when the shown second changes.
+fn run_clock(app: AppHandle) {
+    let mut shown = (Status::Idle, -1);
+    let mut visible = true;
+    loop {
+        std::thread::sleep(Duration::from_millis(100));
+        let state = app.state::<App>();
+        let (snapshot, ended) = {
+            let mut core = state.core();
+            if core.timer.status != Status::Running {
+                (core.snapshot(), None)
+            } else {
+                let plan = core.settings.plan();
+                let ended = core.timer.tick(now_ms(), &plan);
+                if ended.is_some() {
+                    store(&core, ended.as_ref());
+                }
+                (core.snapshot(), ended)
+            }
+        };
+        let key = (snapshot.status, snapshot.shown_secs());
+        if ended.is_some() || (key != shown && snapshot.status == Status::Running) {
+            publish(&app, &snapshot);
+        }
+        shown = key;
+        if let Some(e) = ended {
+            announce(&app, &e, &snapshot);
+        }
+        if let Some(w) = app.get_webview_window("main") {
+            let now = w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false);
+            if now != visible {
+                visible = now;
+                let _ = app.emit("visible", now);
+            }
+        }
+    }
+}
+
+/// Stops macOS App Nap from delaying the end of a session while hidden.
+mod activity {
+    #[cfg(target_os = "macos")]
+    pub fn set_running(on: bool) {
+        use objc2::{rc::Retained, runtime::NSObjectProtocol, runtime::ProtocolObject};
+        use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
+        use std::sync::Mutex;
+
+        struct Token(Retained<ProtocolObject<dyn NSObjectProtocol>>);
+        // SAFETY: the token is opaque and only handed back to NSProcessInfo,
+        // whose activity methods may be called from any thread.
+        unsafe impl Send for Token {}
+        static HELD: Mutex<Option<Token>> = Mutex::new(None);
+
+        let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+        let process = NSProcessInfo::processInfo();
+        if on && held.is_none() {
+            *held = Some(Token(process.beginActivityWithOptions_reason(
+                NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
+                &NSString::from_str("Timer running"),
+            )));
+        } else if !on {
+            if let Some(token) = held.take() {
+                unsafe { process.endActivity(&token.0) };
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn set_running(_: bool) {}
+}
+
+pub fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+// ---- commands ----
+
+#[derive(Serialize)]
+struct Boot {
+    timer: Snapshot,
+    settings: Settings,
+    shortcut_errors: Vec<String>,
+    server: String,
+    sounds: [&'static str; 5],
+    mac: bool,
+}
+
+#[tauri::command]
+fn boot(state: State<App>) -> Boot {
+    let core = state.core();
+    Boot {
+        timer: core.snapshot(),
+        settings: core.settings.clone(),
+        shortcut_errors: core.shortcut_errors.clone(),
+        server: state.server.clone(),
+        sounds: sound::NAMES,
+        mac: cfg!(target_os = "macos"),
+    }
+}
+
+#[tauri::command]
+fn timer_toggle(app: AppHandle) {
+    act(&app, Action::Toggle);
+}
+
+#[tauri::command]
+fn timer_skip(app: AppHandle) {
+    act(&app, Action::Skip);
+}
+
+#[tauri::command]
+fn timer_reset(app: AppHandle) {
+    act(&app, Action::Reset);
+}
+
+#[derive(Serialize)]
+struct Saved {
+    settings: Settings,
+    shortcut_errors: Vec<String>,
+}
+
+#[tauri::command]
+fn save_settings(app: AppHandle, state: State<App>, settings: Settings) -> Res<Saved> {
+    let new = settings.sanitized();
+    let (snapshot, shortcuts_changed) = {
+        let mut core = state.core();
+        let keys = |s: &Settings| {
+            (s.shortcuts_on, s.shortcut_toggle.clone(), s.shortcut_skip.clone(), s.shortcut_mini.clone())
+        };
+        let changed = keys(&core.settings) != keys(&new);
+        core.db.set("settings", &new).map_err(text)?;
+        core.settings = new.clone();
+        core.timer.apply_plan(&new.plan());
+        (core.snapshot(), changed)
+    };
+    if shortcuts_changed {
+        // Not under the lock: registering waits for the main thread.
+        let errors = register_shortcuts(&app, &new);
+        state.core().shortcut_errors = errors;
+    }
+    publish(&app, &snapshot);
+    let shortcut_errors = state.core().shortcut_errors.clone();
+    Ok(Saved { settings: new, shortcut_errors })
+}
+
+#[tauri::command]
+fn preview_sound(state: State<App>, name: String, volume: f32) {
+    state.sound.play(&name, volume.clamp(0.0, 1.0));
+}
+
+#[tauri::command]
+fn tasks(state: State<App>) -> Res<Vec<Task>> {
+    state.core().db.tasks().map_err(text)
+}
+
+#[tauri::command]
+fn add_task(app: AppHandle, state: State<App>, title: String) -> Res<Vec<Task>> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err("Type a task name first.".into());
+    }
+    let (list, snapshot) = {
+        let mut core = state.core();
+        let id = core.db.add_task(title).map_err(text)?;
+        core.active_task.get_or_insert(id);
+        core.save_timer();
+        (core.db.tasks().map_err(text)?, core.snapshot())
+    };
+    publish(&app, &snapshot);
+    Ok(list)
+}
+
+#[tauri::command]
+fn set_task(app: AppHandle, state: State<App>, id: i64, title: String, done: bool) -> Res<Vec<Task>> {
+    let (list, snapshot) = {
+        let mut core = state.core();
+        core.db.set_task(id, title.trim(), done).map_err(text)?;
+        if done && core.active_task == Some(id) {
+            core.active_task = None;
+        }
+        core.save_timer();
+        (core.db.tasks().map_err(text)?, core.snapshot())
+    };
+    publish(&app, &snapshot);
+    Ok(list)
+}
+
+#[tauri::command]
+fn delete_task(app: AppHandle, state: State<App>, id: i64) -> Res<Vec<Task>> {
+    let (list, snapshot) = {
+        let mut core = state.core();
+        core.db.delete_task(id).map_err(text)?;
+        if core.active_task == Some(id) {
+            core.active_task = None;
+        }
+        core.save_timer();
+        (core.db.tasks().map_err(text)?, core.snapshot())
+    };
+    publish(&app, &snapshot);
+    Ok(list)
+}
+
+#[tauri::command]
+fn choose_task(app: AppHandle, state: State<App>, id: Option<i64>) {
+    let snapshot = {
+        let mut core = state.core();
+        core.active_task = id;
+        core.save_timer();
+        core.snapshot()
+    };
+    publish(&app, &snapshot);
+}
+
+#[tauri::command]
+fn stats(state: State<App>) -> Res<Stats> {
+    state.core().db.stats(chrono::Local::now().date_naive()).map_err(text)
+}
+
+#[tauri::command]
+fn backgrounds(state: State<App>) -> Res<Vec<ImportedBackground>> {
+    state.core().db.backgrounds().map_err(text)
+}
+
+const VIDEO: [&str; 4] = ["mp4", "m4v", "mov", "webm"];
+const IMAGE: [&str; 6] = ["gif", "png", "jpg", "jpeg", "webp", "avif"];
+
+/// Opens the file picker here rather than taking a path from the page.
+#[tauri::command]
+async fn import_backgrounds(app: AppHandle) -> Res<Option<i64>> {
+    let all: Vec<&str> = VIDEO.iter().chain(&IMAGE).copied().collect();
+    let picked = app.dialog().file().add_filter("Videos and images", &all).blocking_pick_files();
+    let paths = picked.unwrap_or_default().into_iter().filter_map(|f| f.into_path().ok()).collect();
+    import(&app, paths)
+}
+
+/// Copies the files into the app's folder, so the originals can be moved.
+/// Returns the last one added.
+fn import(app: &AppHandle, paths: Vec<PathBuf>) -> Res<Option<i64>> {
+    let state = app.state::<App>();
+    let mut last = None;
+    let mut problem = None;
+    for path in paths {
+        match import_one(&state, &path) {
+            Ok(id) => last = Some(id),
+            Err(e) => problem = Some(e),
+        }
+    }
+    let _ = app.emit("backgrounds-changed", ());
+    match (last, problem) {
+        (_, Some(e)) => Err(e),
+        (last, None) => Ok(last),
+    }
+}
+
+fn import_one(state: &App, path: &Path) -> Res<i64> {
+    let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Background").to_owned();
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    let kind = if VIDEO.contains(&ext.as_str()) {
+        "video"
+    } else if IMAGE.contains(&ext.as_str()) {
+        "image"
+    } else {
+        return Err(format!("\"{name}\" is not a supported file. Use MP4, WebM, GIF or an image."));
+    };
+    let mut id = [0u8; 8];
+    getrandom::fill(&mut id).map_err(text)?;
+    let file = format!("{}.{ext}", id.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    let dest = state.media_dir.join(&file);
+    // Copy without holding the lock. Large videos take a while.
+    if let Err(e) = std::fs::copy(path, &dest) {
+        let _ = std::fs::remove_file(&dest);
+        return Err(format!("Could not copy \"{name}\": {e}"));
+    }
+    state.core().db.add_background(&name, &file, kind).map_err(text)
+}
+
+#[tauri::command]
+fn delete_background(state: State<App>, id: i64) -> Res<Vec<ImportedBackground>> {
+    let core = state.core();
+    if let Some(file) = core.db.background_file(id).map_err(text)? {
+        core.db.delete_background(id).map_err(text)?;
+        log(std::fs::remove_file(state.media_dir.join(file)));
+    }
+    core.db.backgrounds().map_err(text)
+}
+
+#[tauri::command]
+fn music(state: State<App>) -> Res<Vec<SavedMusic>> {
+    state.core().db.music().map_err(text)
+}
+
+#[tauri::command]
+fn save_music(
+    state: State<App>,
+    name: String,
+    video_id: Option<String>,
+    list_id: Option<String>,
+) -> Res<Vec<SavedMusic>> {
+    let core = state.core();
+    core.db.save_music(&name, video_id.as_deref(), list_id.as_deref()).map_err(text)?;
+    core.db.music().map_err(text)
+}
+
+#[tauri::command]
+fn rename_music(state: State<App>, id: i64, name: String) -> Res<Vec<SavedMusic>> {
+    let core = state.core();
+    core.db.rename_music(id, name.trim()).map_err(text)?;
+    core.db.music().map_err(text)
+}
+
+#[tauri::command]
+fn delete_music(state: State<App>, id: i64) -> Res<Vec<SavedMusic>> {
+    let core = state.core();
+    core.db.delete_music(id).map_err(text)?;
+    core.db.music().map_err(text)
+}
+
+const MINI: LogicalSize<f64> = LogicalSize::new(300.0, 116.0);
+const SMALLEST: LogicalSize<f64> = LogicalSize::new(720.0, 520.0);
+
+/// Async so the short wait below does not block the window.
+#[tauri::command]
+async fn set_mode(app: AppHandle, mode: Mode) -> Res<Mode> {
+    change_mode(&app, mode).map_err(text)
+}
+
+fn change_mode(app: &AppHandle, mode: Mode) -> tauri::Result<Mode> {
+    let Some(w) = app.get_webview_window("main") else { return Ok(Mode::Normal) };
+    let state = app.state::<App>();
+    let mut win = state.window.lock().unwrap_or_else(|e| e.into_inner());
+    if win.mode == mode {
+        return Ok(mode);
+    }
+    match win.mode {
+        Mode::Focus => {
+            w.set_fullscreen(false)?;
+            // macOS animates out of fullscreen and ignores resizes until done.
+            if mode == Mode::Mini && cfg!(target_os = "macos") {
+                std::thread::sleep(Duration::from_millis(900));
+            }
+        }
+        Mode::Mini => leave_mini(&w, win.before.take())?,
+        Mode::Normal => {}
+    }
+    match mode {
+        Mode::Focus => w.set_fullscreen(true)?,
+        Mode::Mini => {
+            let maximized = w.is_maximized()?;
+            if maximized {
+                w.unmaximize()?;
+            }
+            win.before = Some((w.inner_size()?, w.outer_position()?, maximized));
+            w.set_min_size(Some(MINI))?;
+            w.set_decorations(false)?;
+            w.set_size(MINI)?;
+            w.set_resizable(false)?;
+            w.set_always_on_top(true)?;
+        }
+        Mode::Normal => {}
+    }
+    win.mode = mode;
+    let _ = app.emit("mode", mode);
+    Ok(mode)
+}
+
+fn leave_mini(
+    w: &WebviewWindow,
+    before: Option<(tauri::PhysicalSize<u32>, tauri::PhysicalPosition<i32>, bool)>,
+) -> tauri::Result<()> {
+    w.set_always_on_top(false)?;
+    w.set_resizable(true)?;
+    w.set_decorations(true)?;
+    if let Some((size, position, maximized)) = before {
+        w.set_size(size)?;
+        w.set_position(position)?;
+        if maximized {
+            w.maximize()?;
+        }
+    }
+    w.set_min_size(Some(SMALLEST))
+}
+
+/// Returns the shortcuts that could not be registered.
+fn register_shortcuts(app: &AppHandle, s: &Settings) -> Vec<String> {
+    let keys = app.global_shortcut();
+    log(keys.unregister_all());
+    if !s.shortcuts_on {
+        return vec![];
+    }
+    let mut errors = vec![];
+    for (combo, action) in [(&s.shortcut_toggle, 0), (&s.shortcut_skip, 1), (&s.shortcut_mini, 2)] {
+        if combo.is_empty() {
+            continue;
+        }
+        let result = combo.parse::<Shortcut>().map_err(text).and_then(|key| {
+            keys.on_shortcut(key, move |app, _, event| {
+                if event.state != ShortcutState::Pressed {
+                    return;
+                }
+                match action {
+                    0 => act(app, Action::Toggle),
+                    1 => act(app, Action::Skip),
+                    _ => toggle_mini(app),
+                }
+            })
+            .map_err(text)
+        });
+        if let Err(e) = result {
+            eprintln!("shortcut {combo}: {e}");
+            errors.push(combo.clone());
+        }
+    }
+    errors
+}
+
+fn toggle_mini(app: &AppHandle) {
+    // Off the main thread: changing mode may wait for an animation.
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let mini = app.state::<App>().window.lock().is_ok_and(|w| w.mode == Mode::Mini);
+        show_main(&app);
+        log(change_mode(&app, if mini { Mode::Normal } else { Mode::Mini }));
+    });
+}
+
+pub fn run() {
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| show_main(app)))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let dir = app.path().app_data_dir()?;
+            let media_dir = dir.join("backgrounds");
+            std::fs::create_dir_all(&media_dir)?;
+
+            let db = Db::open(&dir.join("tidemark.db"))?;
+            let settings = db.get::<Settings>("settings").unwrap_or_default().sanitized();
+            let plan = settings.plan();
+            let mut timer = db.get::<Timer>("timer").unwrap_or_else(|| Timer::new(&plan));
+            timer.restore(now_ms(), &plan);
+            let active_task = db.get::<Option<i64>>("active_task").flatten();
+            let shortcut_errors = register_shortcuts(&handle, &settings);
+
+            let (lookup, folder) = (handle.clone(), media_dir.clone());
+            let server = server::start(Arc::new(move |id| {
+                let state = lookup.try_state::<App>()?;
+                let file = state.core().db.background_file(id).ok()??;
+                Some(folder.join(file))
+            }))
+            .map_err(|e| e.to_string())?;
+
+            let tray = tray::Tray::build(&handle)?;
+            let core = Core { timer, settings, db, active_task, shortcut_errors };
+            tray.update(&core.snapshot());
+            app.manage(App {
+                core: Mutex::new(core),
+                sound: sound::Player::spawn(),
+                tray,
+                window: Mutex::new(WindowMode { mode: Mode::Normal, before: None }),
+                media_dir,
+                server,
+            });
+            std::thread::spawn(move || run_clock(handle));
+            Ok(())
+        })
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. } => {
+                let hide = window.state::<App>().core().settings.close_to_tray;
+                if hide {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+            WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
+                let (app, paths) = (window.app_handle().clone(), paths.clone());
+                std::thread::spawn(move || {
+                    let result = import(&app, paths);
+                    let _ = app.emit("dropped", result);
+                });
+            }
+            _ => {}
+        })
+        .invoke_handler(tauri::generate_handler![
+            boot,
+            timer_toggle,
+            timer_skip,
+            timer_reset,
+            save_settings,
+            preview_sound,
+            tasks,
+            add_task,
+            set_task,
+            delete_task,
+            choose_task,
+            stats,
+            backgrounds,
+            import_backgrounds,
+            delete_background,
+            music,
+            save_music,
+            rename_music,
+            delete_music,
+            set_mode,
+        ])
+        .build(tauri::generate_context!())
+        .expect("Tidemark could not start");
+
+    app.run(|app, event| match event {
+        tauri::RunEvent::Exit => {
+            let state = app.state::<App>();
+            let mut core = state.core();
+            core.timer.pause(now_ms());
+            core.save_timer();
+        }
+        #[cfg(target_os = "macos")]
+        tauri::RunEvent::Reopen { .. } => show_main(app),
+        _ => {}
+    });
+}

@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tidemark player</title>
+<style>html,body,#p{margin:0;width:100%;height:100%;background:#000;overflow:hidden;border:0}iframe{display:block;border:0}</style>
+</head>
+<body>
+<div id="p"></div>
+<script>
+// Hosts the official YouTube IFrame Player and talks to the app by postMessage.
+const APP = ['tauri://localhost', 'http://tauri.localhost', 'https://tauri.localhost', 'http://localhost:1420'];
+let player = null, ready = false, volume = 60, wanted = null, appOrigin = null, timer = 0;
+
+const tell = (type, data = {}) => {
+  if (appOrigin) parent.postMessage({ from: 'tidemark-player', type, ...data }, appOrigin);
+};
+
+function info() {
+  if (!ready) return;
+  const d = player.getVideoData?.() || {};
+  const list = player.getPlaylist?.() || [];
+  tell('state', {
+    state: player.getPlayerState(),
+    videoId: d.video_id || '',
+    title: d.title || '',
+    author: d.author || '',
+    index: list.length ? player.getPlaylistIndex() : 0,
+    count: list.length,
+  });
+}
+
+function load({ videoId, listId }) {
+  wanted = { videoId, listId };
+  if (!window.YT?.Player) return;
+  ready = false;
+  if (player) { player.destroy(); player = null; }
+  document.body.querySelector('#p')?.remove();
+  const el = document.createElement('div');
+  el.id = 'p';
+  document.body.prepend(el);
+  const vars = { autoplay: 1, playsinline: 1, rel: 0, origin: location.origin };
+  if (listId) { vars.listType = 'playlist'; vars.list = listId; }
+  player = new YT.Player(el, {
+    width: '100%', height: '100%',
+    ...(videoId ? { videoId } : {}),
+    playerVars: vars,
+    events: {
+      onReady: (e) => { if (e.target !== player) return; ready = true; player.setVolume(volume); player.playVideo(); info(); },
+      onStateChange: (e) => { if (e.target === player) info(); },
+      onError: (e) => { if (e.target === player) { info(); tell('error', { code: e.data }); } },
+      onAutoplayBlocked: () => tell('blocked'),
+    },
+  });
+}
+
+window.onYouTubeIframeAPIReady = () => { clearTimeout(timer); if (wanted) load(wanted); };
+
+function loadApi() {
+  const s = document.createElement('script');
+  s.src = 'https://www.youtube.com/iframe_api';
+  const fail = () => { s.remove(); tell('offline'); };
+  s.onerror = () => { clearTimeout(timer); fail(); };
+  timer = setTimeout(fail, 15000);
+  document.head.append(s);
+}
+
+addEventListener('message', (e) => {
+  if (e.source !== parent || !APP.includes(e.origin) || e.data?.to !== 'tidemark-player') return;
+  appOrigin = e.origin;
+  const m = e.data;
+  if (m.type === 'load') {
+    load(m);
+    if (!window.YT?.Player && !document.querySelector('script[src*="iframe_api"]')) loadApi();
+    return;
+  }
+  if (m.type === 'volume') { volume = m.value; if (ready) player.setVolume(volume); return; }
+  if (!ready) return;
+  if (m.type === 'play') player.playVideo();
+  if (m.type === 'pause') player.pauseVideo();
+  if (m.type === 'next') player.nextVideo();
+  if (m.type === 'previous') player.previousVideo();
+});
+</script>
+</body>
+</html>

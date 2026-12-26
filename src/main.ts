@@ -1,0 +1,13 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+const app = document.getElementById('app')!;
+app.innerHTML = '<h1 id=t></h1><p id=s></p><button id=go>go</button><iframe id=f allow="autoplay; encrypted-media" width=480 height=270></iframe><pre id=log></pre>';
+const $ = (id: string) => document.getElementById(id)!;
+const show = (t: any) => { $('t').textContent = Math.ceil(t.remaining_ms / 1000) + ''; $('s').textContent = t.phase + ' ' + t.status; };
+const b: any = await invoke('boot'); show(b.timer);
+listen('timer', (e) => show(e.payload));
+$('go').onclick = () => invoke('timer_toggle');
+const f = $('f') as HTMLIFrameElement;
+f.onload = () => f.contentWindow!.postMessage({ to: 'tidemark-player', type: 'load', videoId: 'M7lc1UVf-VE' }, '*');
+f.src = b.server + '/player';
+addEventListener('message', (e) => { $('log').textContent += JSON.stringify(e.data) + '\n'; });
