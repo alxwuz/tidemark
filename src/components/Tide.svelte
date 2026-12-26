@@ -57,7 +57,9 @@
     position: absolute;
     right: var(--s6);
     bottom: calc(100% + 14px);
+    padding: 3px 9px;
+    border-radius: 6px;
+    background: rgb(5 20 24 / 0.68);
     font-size: 14px;
-    text-shadow: 0 1px 6px rgb(4 18 22 / 0.8);
   }
 </style>
