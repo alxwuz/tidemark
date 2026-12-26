@@ -547,10 +547,12 @@ fn change_mode(app: &AppHandle, mode: Mode) -> tauri::Result<Mode> {
                 w.unmaximize()?;
             }
             win.before = Some((w.inner_size()?, w.outer_position()?, maximized));
+            // Equal limits rather than set_resizable(false), which on Linux
+            // freezes the window at its old size.
             w.set_min_size(Some(MINI))?;
             w.set_decorations(false)?;
             w.set_size(MINI)?;
-            w.set_resizable(false)?;
+            w.set_max_size(Some(MINI))?;
             w.set_always_on_top(true)?;
         }
         Mode::Normal => {}
@@ -565,7 +567,7 @@ fn leave_mini(
     before: Option<(tauri::PhysicalSize<u32>, tauri::PhysicalPosition<i32>, bool)>,
 ) -> tauri::Result<()> {
     w.set_always_on_top(false)?;
-    w.set_resizable(true)?;
+    w.set_max_size(None::<LogicalSize<f64>>)?;
     w.set_decorations(true)?;
     if let Some((size, position, maximized)) = before {
         w.set_size(size)?;

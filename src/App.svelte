@@ -1,0 +1,128 @@
+<script lang="ts">
+  import { fade } from 'svelte/transition';
+  import { api } from './lib/api';
+  import { store } from './lib/store.svelte';
+  import Background from './components/Background.svelte';
+  import Main from './components/Main.svelte';
+  import Mini from './components/Mini.svelte';
+  import Settings from './components/Settings.svelte';
+  import Tasks from './components/Tasks.svelte';
+  import Tide from './components/Tide.svelte';
+  import TopBar from './components/TopBar.svelte';
+
+  const IDLE_AFTER = 3500;
+  let still = $state(false);
+  let timer = 0;
+
+  /** Controls fade only while the timer runs, so a new user never loses them. */
+  const idle = $derived(still && store.timer.status === 'running' && !store.panel);
+  const mini = $derived(store.mode === 'mini');
+
+  function wake() {
+    still = false;
+    clearTimeout(timer);
+    timer = window.setTimeout(() => (still = true), IDLE_AFTER);
+  }
+  wake();
+
+  $effect(() => {
+    document.documentElement.classList.toggle('calm', store.calm);
+  });
+
+  function typing(el: EventTarget | null) {
+    return el instanceof HTMLElement && !!el.closest('input:not([type=range], [type=checkbox], [type=radio]), textarea, select');
+  }
+
+  function key(e: KeyboardEvent) {
+    wake();
+    if (e.key === 'Escape') {
+      if (typing(e.target)) (e.target as HTMLElement).blur();
+      else if (store.panel) store.panel = null;
+      else if (store.mode !== 'normal') void store.setMode('normal');
+      return;
+    }
+    if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || typing(e.target)) return;
+    // A control reached with Tab keeps its normal Space behaviour.
+    if (e.code === 'Space' && (e.target as Element).closest?.('button, input')) return;
+    const actions: Record<string, () => unknown> = {
+      Space: api.toggle,
+      KeyS: api.skip,
+      KeyR: api.reset,
+      KeyF: () => store.toggleMode('focus'),
+      KeyM: () => store.toggleMode('mini'),
+    };
+    // Letters by what they type, so other keyboard layouts work too.
+    const id = e.code === 'Space' ? 'Space' : `Key${e.key.toUpperCase()}`;
+    if (actions[id]) {
+      e.preventDefault();
+      actions[id]();
+    }
+  }
+
+  /** After a mouse click the button lets go of focus, so Space still starts the timer. */
+  function click(e: MouseEvent) {
+    const el = document.activeElement;
+    if (e.detail > 0 && el instanceof HTMLElement && el.matches('button:not(.btn), input:not(.field, [type=number])')) el.blur();
+  }
+</script>
+
+<svelte:window onkeydown={key} onpointermove={wake} onpointerdown={wake} onclick={click} oncontextmenu={(e) => !typing(e.target) && e.preventDefault()} />
+
+<div class={['app', { break: store.onBreak, asleep: idle }]}>
+  <Background />
+  <div class={['shade', { mini }]}></div>
+  {#if mini}
+    <Mini />
+  {:else}
+    <Tide />
+    <Main {idle} />
+    <TopBar {idle} />
+    {#if store.panel === 'tasks'}<Tasks />{/if}
+    {#if store.panel === 'settings'}<Settings />{/if}
+  {/if}
+  {#if store.notice && !mini}
+    <p class="notice" role="status" transition:fade={{ duration: 180 }}>{store.notice}</p>
+  {/if}
+</div>
+
+<style>
+  .app {
+    position: relative;
+    height: 100%;
+    overflow: hidden;
+  }
+
+  .app.break {
+    --accent: var(--shoal);
+  }
+
+  .asleep {
+    cursor: none;
+  }
+
+  /* Keeps white text readable over any picture, brightest snow included. */
+  .shade {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(to top right, rgb(5 20 24 / 0.72), rgb(5 20 24 / 0.5) 34%, transparent 66%),
+      linear-gradient(to bottom left, rgb(5 20 24 / 0.55), transparent 26%);
+  }
+
+  .shade.mini {
+    background: rgb(5 20 24 / 0.55);
+  }
+
+  .notice {
+    position: absolute;
+    top: var(--s5);
+    left: 50%;
+    z-index: 9;
+    max-width: 60ch;
+    padding: 10px 18px;
+    border-radius: 8px;
+    background: var(--foam);
+    color: var(--deep);
+    transform: translateX(-50%);
+  }
+</style>
