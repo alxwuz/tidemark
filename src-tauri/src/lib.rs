@@ -70,6 +70,8 @@ pub struct Snapshot {
     ends_at: Option<i64>,
     round: u32,
     rounds: u32,
+    /// Rounds finished since the last long break.
+    done: u32,
     active_task: Option<i64>,
 }
 
@@ -103,6 +105,7 @@ impl Core {
             ends_at: self.timer.ends_at(),
             round: self.timer.round(self.settings.rounds),
             rounds: self.settings.rounds,
+            done: self.timer.done_in_cycle,
             active_task: self.active_task,
         }
     }

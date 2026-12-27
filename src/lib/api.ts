@@ -11,6 +11,7 @@ export interface Snapshot {
   ends_at: number | null;
   round: number;
   rounds: number;
+  done: number;
   active_task: number | null;
 }
 

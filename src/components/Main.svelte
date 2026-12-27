@@ -17,7 +17,7 @@
     {#if t.phase !== 'long_break'}
       <span class="rounds" role="img" aria-label="Round {t.round} of {t.rounds}" title="Round {t.round} of {t.rounds}">
         {#each { length: t.rounds }, i}
-          <i class={{ done: i < t.round - (t.phase === 'focus' ? 1 : 0), now: i === t.round - 1 && t.phase === 'focus' }}></i>
+          <i class={{ done: i < t.done, now: i === t.round - 1 && t.phase === 'focus' }}></i>
         {/each}
       </span>
     {/if}

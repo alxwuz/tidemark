@@ -9,6 +9,7 @@
   import Mini from './components/Mini.svelte';
   import Music from './components/Music.svelte';
   import Settings from './components/Settings.svelte';
+  import Stats from './components/Stats.svelte';
   import Tasks from './components/Tasks.svelte';
   import Tide from './components/Tide.svelte';
   import TopBar from './components/TopBar.svelte';
@@ -85,6 +86,7 @@
     <TopBar {idle} />
     {#if store.panel === 'tasks'}<Tasks />{/if}
     {#if store.panel === 'backgrounds'}<Gallery />{/if}
+    {#if store.panel === 'stats'}<Stats />{/if}
     {#if store.panel === 'settings'}<Settings />{/if}
   {/if}
   {#if store.settings.music_open}<Music {idle} hidden={mini} />{/if}
