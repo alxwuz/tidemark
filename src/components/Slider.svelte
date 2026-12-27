@@ -39,7 +39,7 @@
   }
 
   label.bare {
-    display: block;
+    display: flex;
     flex: 1;
     padding: 0;
   }

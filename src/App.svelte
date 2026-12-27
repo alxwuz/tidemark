@@ -1,10 +1,13 @@
 <script lang="ts">
   import { fade } from 'svelte/transition';
   import { api } from './lib/api';
+  import { allBackgrounds, pick } from './lib/backgrounds';
   import { store } from './lib/store.svelte';
   import Background from './components/Background.svelte';
+  import Gallery from './components/Gallery.svelte';
   import Main from './components/Main.svelte';
   import Mini from './components/Mini.svelte';
+  import Music from './components/Music.svelte';
   import Settings from './components/Settings.svelte';
   import Tasks from './components/Tasks.svelte';
   import Tide from './components/Tide.svelte';
@@ -17,6 +20,9 @@
   /** Controls fade only while the timer runs, so a new user never loses them. */
   const idle = $derived(still && store.timer.status === 'running' && !store.panel);
   const mini = $derived(store.mode === 'mini');
+  const bg = $derived(pick(allBackgrounds(store.imported), store.settings, store.editing ?? (store.onBreak ? 'break' : 'focus')));
+  /** Bright scenes and unknown pictures need more shade behind the text. */
+  const strong = $derived(bg.type !== 'scene' || bg.scene === 'fog' || bg.scene === 'lofi');
 
   function wake() {
     still = false;
@@ -70,7 +76,7 @@
 
 <div class={['app', { break: store.onBreak, asleep: idle }]}>
   <Background />
-  <div class={['shade', { mini }]}></div>
+  <div class={['shade', { mini, strong }]}></div>
   {#if mini}
     <Mini />
   {:else}
@@ -78,8 +84,10 @@
     <Main {idle} />
     <TopBar {idle} />
     {#if store.panel === 'tasks'}<Tasks />{/if}
+    {#if store.panel === 'backgrounds'}<Gallery />{/if}
     {#if store.panel === 'settings'}<Settings />{/if}
   {/if}
+  {#if store.settings.music_open}<Music {idle} hidden={mini} />{/if}
   {#if store.notice && !mini}
     <p class="notice" role="status" transition:fade={{ duration: 180 }}>{store.notice}</p>
   {/if}
@@ -100,7 +108,6 @@
     cursor: none;
   }
 
-  /* Keeps white text readable over any picture, brightest snow included. */
   .shade {
     position: absolute;
     inset: 0;
@@ -109,8 +116,14 @@
       linear-gradient(to bottom left, rgb(5 20 24 / 0.55), transparent 26%);
   }
 
+  /* Measured so white text stays above 4.5:1 even on a pure white picture. */
+  .shade.strong {
+    background: radial-gradient(ellipse 122% 128% at 0 100%, rgb(5 20 24 / 0.76), rgb(5 20 24 / 0.69) 62%, transparent),
+      radial-gradient(ellipse 50% 34% at 100% 0, rgb(5 20 24 / 0.7) 40%, transparent);
+  }
+
   .shade.mini {
-    background: rgb(5 20 24 / 0.55);
+    background: rgb(5 20 24 / 0.68);
   }
 
   .notice {
