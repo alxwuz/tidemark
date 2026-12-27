@@ -1,7 +1,8 @@
 import type { Imported, Settings, Tuning } from './api';
+import type { RGB } from './colour';
 import { scenes } from './scenes';
 
-export const DEFAULT_TUNING: Tuning = { dim: 0.1, blur: 0, speed: 1 };
+export const DEFAULT_TUNING: Tuning = { brightness: 1, blur: 0, speed: 1 };
 
 export type Background =
   | { type: 'scene'; key: string; scene: string; name: string }
@@ -20,6 +21,22 @@ export function allBackgrounds(imported: Imported[]): Background[] {
     })),
   ];
 }
+
+/** Where the music bar finds a colour that suits a background. */
+export function colourSource(bg: Background, server: string): RGB | string {
+  if (bg.type === 'scene') return SCENE_COLOURS[bg.scene] ?? [159, 220, 200];
+  if (bg.type === 'web') return `${server}/preview/${bg.id}`;
+  return bg.type === 'image' ? `${server}/media/${bg.id}` : [159, 220, 200];
+}
+
+const SCENE_COLOURS: Record<string, RGB> = {
+  ocean: [232, 140, 72],
+  rain: [214, 150, 84],
+  aurora: [52, 208, 140],
+  starfield: [120, 176, 224],
+  fog: [178, 172, 150],
+  lofi: [214, 92, 52],
+};
 
 /** The chosen background, or the first scene if an imported file is gone. */
 export function pick(all: Background[], settings: Settings, slot: 'focus' | 'break'): Background {

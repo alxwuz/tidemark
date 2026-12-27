@@ -236,7 +236,7 @@
 
   <section>
     <h3>{current.name}</h3>
-    <Slider label="Dim" value={tune.dim} max={0.9} oninput={(dim) => adjust({ dim })} />
+    <Slider label="Brightness" min={0.2} max={1.8} value={tune.brightness} oninput={(brightness) => adjust({ brightness })} />
     <Slider label="Blur" value={tune.blur} oninput={(blur) => adjust({ blur })} />
     <Slider
       label="Speed"
@@ -248,6 +248,12 @@
       disabled={current.type === 'image' || current.type === 'web'}
       oninput={(speed) => adjust({ speed })}
     />
+  </section>
+
+  <section>
+    <h3>Over every background</h3>
+    <Slider label="Under the water" value={store.settings.water} oninput={(water) => store.set({ water })} />
+    <Slider label="Shadow behind text" value={store.settings.shade} oninput={(shade) => store.set({ shade })} />
   </section>
 
   <section>

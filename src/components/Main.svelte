@@ -23,7 +23,7 @@
     {/if}
   </p>
   <div class="time"><Clock {text} /></div>
-  <p class="task">{store.activeTask?.title ?? ''}</p>
+  {#if !store.settings.tasks_on_screen}<p class="task">{store.activeTask?.title ?? ''}</p>{/if}
   <div class={['controls', { idle }]}>
     <button class="primary" onclick={api.toggle}>
       {#if t.status === 'running'}<Pause size={18} />{:else}<Play size={18} />{/if}
@@ -43,8 +43,8 @@
     --size: min(21vw, 40vh);
     position: absolute;
     left: clamp(24px, 4.5vw, 80px);
-    bottom: clamp(24px, 5.5vh, 64px);
-    text-shadow: 0 1px 14px rgb(4 18 22 / 0.5);
+    bottom: calc(clamp(24px, 5.5vh, 64px) + var(--bottom));
+    text-shadow: 0 0 3px rgb(4 18 22 / 0.7), 0 1px 16px rgb(4 18 22 / 0.6);
   }
 
   main.long {

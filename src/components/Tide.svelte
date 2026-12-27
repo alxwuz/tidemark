@@ -23,7 +23,7 @@
   .tide {
     position: absolute;
     inset: 0;
-    background: rgb(6 26 31 / 0.3);
+    background: rgb(6 26 31 / var(--water));
     pointer-events: none;
     transition: transform var(--smooth) var(--ease);
   }
@@ -42,7 +42,7 @@
   }
 
   .water {
-    fill: rgb(6 26 31 / 0.3);
+    fill: rgb(6 26 31 / var(--water));
   }
 
   .edge {

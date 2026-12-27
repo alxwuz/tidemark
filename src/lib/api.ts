@@ -16,7 +16,7 @@ export interface Snapshot {
 }
 
 export interface Tuning {
-  dim: number;
+  brightness: number;
   blur: number;
   speed: number;
 }
@@ -39,10 +39,19 @@ export interface Settings {
   focus_bg: string;
   break_bg: string | null;
   tuning: Record<string, Tuning>;
+  options: Record<string, Record<string, unknown>>;
+  water: number;
+  shade: number;
+  wallpaper_sound: boolean;
+  wallpaper_volume: number;
+  tasks_on_screen: boolean;
   fps_cap: number;
   motion: 'system' | 'full' | 'reduced';
-  music_open: boolean;
-  music_compact: boolean;
+  music_style: 'pill' | 'slim' | 'cover' | 'clear';
+  music_colour: 'cover' | 'background' | 'own';
+  music_own: string;
+  video_corner: 'top-right' | 'top-left' | 'bottom-right';
+  video_hidden: boolean;
   music_volume: number;
   music_on_break: 'keep' | 'lower' | 'pause';
   music_x: number;

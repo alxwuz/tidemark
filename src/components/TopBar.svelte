@@ -18,7 +18,7 @@
       <p.icon size={20} />
     </button>
   {/each}
-  <button class="icon-btn" title="Music" aria-label="Music" aria-pressed={store.settings.music_open} onclick={() => store.set({ music_open: !store.settings.music_open })}>
+  <button class="icon-btn" title="Music" aria-label="Music" aria-expanded={store.panel === 'music'} onclick={() => store.togglePanel('music')}>
     <Music size={20} />
   </button>
   <span></span>
@@ -33,11 +33,11 @@
 <style>
   nav {
     position: absolute;
-    top: var(--s4);
+    top: calc(var(--s4) + var(--top));
     right: var(--s5);
     display: flex;
     gap: var(--s1);
-    filter: drop-shadow(0 1px 4px rgb(4 18 22 / 0.6));
+    filter: drop-shadow(0 0 2px rgb(4 18 22 / 0.7)) drop-shadow(0 1px 5px rgb(4 18 22 / 0.6));
     transition: opacity var(--smooth) var(--ease);
   }
 

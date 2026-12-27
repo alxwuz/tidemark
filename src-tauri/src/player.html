@@ -54,6 +54,10 @@ function load({ videoId, listId }) {
   });
 }
 
+setInterval(() => {
+  if (ready && player.getPlayerState?.() === 1) tell('time', { at: player.getCurrentTime() || 0, total: player.getDuration() || 0 });
+}, 500);
+
 window.onYouTubeIframeAPIReady = () => { clearTimeout(timer); if (wanted) load(wanted); };
 
 function loadApi() {

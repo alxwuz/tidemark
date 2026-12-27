@@ -1,15 +1,19 @@
 <script lang="ts">
   import { fade } from 'svelte/transition';
   import { api } from './lib/api';
-  import { allBackgrounds, pick } from './lib/backgrounds';
+  import { allBackgrounds, colourSource, pick } from './lib/backgrounds';
+  import { music } from './lib/music.svelte';
   import { store } from './lib/store.svelte';
   import Background from './components/Background.svelte';
   import Gallery from './components/Gallery.svelte';
   import Main from './components/Main.svelte';
   import Mini from './components/Mini.svelte';
-  import Music from './components/Music.svelte';
+  import MusicBar from './components/MusicBar.svelte';
+  import MusicPanel from './components/MusicPanel.svelte';
+  import Player from './components/Player.svelte';
   import Settings from './components/Settings.svelte';
   import Stats from './components/Stats.svelte';
+  import TaskList from './components/TaskList.svelte';
   import Tasks from './components/Tasks.svelte';
   import Tide from './components/Tide.svelte';
   import TopBar from './components/TopBar.svelte';
@@ -24,6 +28,9 @@
   const bg = $derived(pick(allBackgrounds(store.imported), store.settings, store.editing ?? (store.onBreak ? 'break' : 'focus')));
   /** Bright scenes and unknown pictures need more shade behind the text. */
   const strong = $derived(bg.type !== 'scene' || bg.scene === 'fog' || bg.scene === 'lofi');
+
+  /** The slim music bar takes a strip off the window, and the rest makes room. */
+  const strip = $derived(music.track && store.settings.music_style === 'slim' ? (store.settings.music_y < 0.5 ? 'top' : 'bottom') : '');
 
   function wake() {
     still = false;
@@ -75,21 +82,29 @@
 
 <svelte:window onkeydown={key} onpointermove={wake} onpointerdown={wake} onclick={click} oncontextmenu={(e) => !typing(e.target) && e.preventDefault()} />
 
-<div class={['app', { break: store.onBreak, asleep: idle }]}>
+<div
+  class={['app', { break: store.onBreak, asleep: idle }]}
+  style:--water={store.settings.water * 0.85}
+  style:--top={strip === 'top' ? '46px' : '0px'}
+  style:--bottom={strip === 'bottom' ? '34px' : '0px'}
+>
   <Background />
-  <div class={['shade', { mini, strong }]}></div>
+  <div class={['shade', { mini, strong }]} style:opacity={mini ? 1 : store.settings.shade}></div>
   {#if mini}
     <Mini />
   {:else}
     <Tide />
     <Main {idle} />
     <TopBar {idle} />
+    {#if store.settings.tasks_on_screen}<TaskList {idle} />{/if}
+    {#if music.track}<MusicBar {idle} />{/if}
+    {#if store.panel === 'music'}<MusicPanel />{/if}
     {#if store.panel === 'tasks'}<Tasks />{/if}
     {#if store.panel === 'backgrounds'}<Gallery />{/if}
     {#if store.panel === 'stats'}<Stats />{/if}
     {#if store.panel === 'settings'}<Settings />{/if}
   {/if}
-  {#if store.settings.music_open}<Music {idle} hidden={mini} />{/if}
+  <Player {mini} scene={colourSource(bg, store.server.app)} />
   {#if store.notice && !mini}
     <p class="notice" role="status" transition:fade={{ duration: 180 }}>{store.notice}</p>
   {/if}
@@ -118,7 +133,8 @@
       linear-gradient(to bottom left, rgb(5 20 24 / 0.55), transparent 26%);
   }
 
-  /* Measured so white text stays above 4.5:1 even on a pure white picture. */
+  /* At full strength, white text stays above 4.5:1 even on a pure white picture.
+     Below that, the outline on the text itself keeps it readable. */
   .shade.strong {
     background: radial-gradient(ellipse 122% 128% at 0 100%, rgb(5 20 24 / 0.76), rgb(5 20 24 / 0.69) 62%, transparent),
       radial-gradient(ellipse 50% 34% at 100% 0, rgb(5 20 24 / 0.7) 40%, transparent);

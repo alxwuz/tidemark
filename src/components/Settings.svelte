@@ -4,7 +4,6 @@
   import { shortcutLabel } from '../lib/format';
   import { comboFrom } from '../lib/shortcut';
   import { store } from '../lib/store.svelte';
-  import Choice from './Choice.svelte';
   import Drawer from './Drawer.svelte';
   import Slider from './Slider.svelte';
   import Stepper from './Stepper.svelte';
@@ -68,22 +67,8 @@
   </section>
 
   <section>
-    <h3>Music on breaks</h3>
-    <Choice
-      label="Music on breaks"
-      hideLabel
-      value={s.music_on_break}
-      options={[
-        { value: 'keep', name: 'Keep playing' },
-        { value: 'lower', name: 'Lower' },
-        { value: 'pause', name: 'Pause' },
-      ]}
-      onchange={(v) => store.set({ music_on_break: v })}
-    />
-  </section>
-
-  <section>
     <h3>App</h3>
+    <Switch label="Show tasks on the main screen" checked={s.tasks_on_screen} onchange={(v) => store.set({ tasks_on_screen: v })} />
     <Switch label="Keep running when the window is closed" checked={s.close_to_tray} onchange={(v) => store.set({ close_to_tray: v })} />
     <Switch label="Shortcuts that work in other apps" checked={s.shortcuts_on} onchange={(v) => store.set({ shortcuts_on: v })} />
     {#if s.shortcuts_on}

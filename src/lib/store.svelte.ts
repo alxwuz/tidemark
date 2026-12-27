@@ -1,7 +1,7 @@
 import { listen } from '@tauri-apps/api/event';
 import { api, type FoundWallpaper, type Imported, type Mode, type Settings, type Snapshot, type Task } from './api';
 
-export type Panel = 'tasks' | 'backgrounds' | 'stats' | 'settings' | null;
+export type Panel = 'tasks' | 'backgrounds' | 'stats' | 'music' | 'settings' | null;
 
 class Store {
   timer = $state<Snapshot>(null!);
@@ -51,6 +51,11 @@ class Store {
     this.notice = text;
     clearTimeout(this.#noticeTimer);
     this.#noticeTimer = window.setTimeout(() => (this.notice = ''), 6000);
+  }
+
+  hideVideo() {
+    this.set({ video_hidden: true });
+    this.say('Video hidden. To bring it back, open Music and turn off Hide video.');
   }
 
   async setMode(mode: Mode) {

@@ -102,7 +102,7 @@ fn handle(req: Request, secrets: &[String; 2], port: u16, find: &FindMedia) -> s
             match file {
                 Some(Media { path, .. }) => {
                     let range = head("Range");
-                    send_file(req, path, range, vec![])
+                    send_file(req, path, range, vec![header("Access-Control-Allow-Origin", "*")])
                 }
                 None => req.respond(Response::empty(404)),
             }
@@ -115,7 +115,7 @@ fn handle(req: Request, secrets: &[String; 2], port: u16, find: &FindMedia) -> s
                 wallpaper_engine::inside(&folder, &name)
             });
             match picture {
-                Some(path) => send_file(req, path, None, vec![]),
+                Some(path) => send_file(req, path, None, vec![header("Access-Control-Allow-Origin", "*")]),
                 None => req.respond(Response::empty(404)),
             }
         }

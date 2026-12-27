@@ -9,6 +9,10 @@
   const bg = $derived(pick(allBackgrounds(store.imported), store.settings, slot));
   const tune = $derived(store.settings.tuning[bg.key] ?? DEFAULT_TUNING);
 
+  const filter = $derived(
+    [tune.blur && `blur(${tune.blur * 40}px)`, tune.brightness !== 1 && `brightness(${tune.brightness})`].filter(Boolean).join(' '),
+  );
+
   function failed() {
     store.say(
       bg.type === 'video'
@@ -22,7 +26,7 @@
   <div
     class="layer"
     transition:fade={{ duration: store.calm ? 0 : 250 }}
-    style:filter={tune.blur ? `blur(${tune.blur * 40}px)` : null}
+    style:filter={filter || null}
     style:transform={tune.blur ? `scale(${1 + tune.blur * 0.16})` : null}
   >
     {#if bg.type === 'scene'}
@@ -32,16 +36,10 @@
     {/if}
   </div>
 {/key}
-<div class="dim" style:opacity={tune.dim}></div>
 
 <style>
-  .layer,
-  .dim {
+  .layer {
     position: absolute;
     inset: 0;
-  }
-
-  .dim {
-    background: #020a0c;
   }
 </style>
