@@ -2,6 +2,11 @@
 // Engine's shader language, close to GLSL but looser, so this rewrites them.
 const makeEffectCompiler = (gl) => {
   // Our own versions of the shared helpers that effects expect to include.
+  // Theirs lets a single number stand in for a whole colour in these.
+  const LOOSE = ['pow', 'max', 'min'].map((f) => ['vec2', 'vec3', 'vec4'].map((t) => `${t} ${f}Any(${t} a, ${t} b) { return ${f}(a, b); }
+${t} ${f}Any(${t} a, float b) { return ${f}(a, ${t}(b)); }
+${t} ${f}Any(float a, ${t} b) { return ${f}(${t}(a), b); }`).join('\n') + `\nfloat ${f}Any(float a, float b) { return ${f}(a, b); }`).join('\n');
+
   const COMMON = `
 #define mul(a, b) ((b) * (a))
 #define frac fract
@@ -18,6 +23,38 @@ const makeEffectCompiler = (gl) => {
 #define CAST3(x) vec3(x)
 #define CAST4(x) vec4(x)
 #define CAST3X3(x) mat3(x)
+#define rotateVec2(v, a) turnVec2((v).xy, a)
+#define CASTI(x) floor(x)
+#define CASTF(x) float(x)
+#define pow powAny
+#define max maxAny
+#define min minAny
+#define SQRT_2 1.41421356
+#define SQRT_3 1.73205081
+#define blur13(u, d) blur13a(u, d).rgb
+#define blur7(u, d) blur7a(u, d).rgb
+#define blur3(u, d) blur3a(u, d).rgb
+#define blurRadial13a(u, c, a) blurAround(g_Texture0, u, c, a, 6.0)
+#define blurRadial7a(u, c, a) blurAround(g_Texture0, u, c, a, 3.0)
+#define blurRadial3a(u, c, a) blurAround(g_Texture0, u, c, a, 1.0)
+#define BlendOpacity(b, s, F, o) mix(b, F(b, s), o)
+#define BlendDarken(b, s) blendOf(1.0, vec3(b), vec3(s))
+#define BlendMultiply(b, s) blendOf(2.0, vec3(b), vec3(s))
+#define BlendColorBurn(b, s) blendOf(3.0, vec3(b), vec3(s))
+#define BlendLinearBurn(b, s) blendOf(4.0, vec3(b), vec3(s))
+#define BlendSubstract(b, s) blendOf(4.0, vec3(b), vec3(s))
+#define BlendLighten(b, s) blendOf(6.0, vec3(b), vec3(s))
+#define BlendScreen(b, s) blendOf(7.0, vec3(b), vec3(s))
+#define BlendColorDodge(b, s) blendOf(8.0, vec3(b), vec3(s))
+#define BlendLinearDodge(b, s) blendOf(9.0, vec3(b), vec3(s))
+#define BlendAdd(b, s) blendOf(9.0, vec3(b), vec3(s))
+#define BlendOverlay(b, s) blendOf(11.0, vec3(b), vec3(s))
+#define BlendSoftLight(b, s) blendOf(12.0, vec3(b), vec3(s))
+#define BlendHardLight(b, s) blendOf(13.0, vec3(b), vec3(s))
+#define BlendLinearLight(b, s) blendOf(15.0, vec3(b), vec3(s))
+#define BlendDifference(b, s) blendOf(18.0, vec3(b), vec3(s))
+#define BlendExclusion(b, s) blendOf(19.0, vec3(b), vec3(s))
+#define BlendNormal(b, s) blendOf(0.0, vec3(b), vec3(s))
 #define float2 vec2
 #define float3 vec3
 #define float4 vec4
@@ -28,13 +65,34 @@ const makeEffectCompiler = (gl) => {
 #define blur13a(u, d) blurAlong(g_Texture0, (u).xy, (d).xy, vec3(1.41176470, 3.29411764, 5.17647058), vec4(0.19648255, 0.29690696, 0.09447039, 0.01038136))
 #define blur7a(u, d) blurAlong(g_Texture0, (u).xy, (d).xy, vec3(1.18243247, 3.02931212, 0.0), vec4(0.22702703, 0.35, 0.03648649, 0.0))
 #define blur3a(u, d) blurAlong(g_Texture0, (u).xy, (d).xy, vec3(0.6, 0.0, 0.0), vec4(0.4, 0.3, 0.0, 0.0))
+vec4 blurAround(sampler2D t, vec2 u, vec2 c, float amount, float steps) {
+  vec4 sum = vec4(0.0); float total = 0.0;
+  for (float i = -steps; i <= steps; i++) {
+    float a = i / steps * amount * 0.1, w = exp(-3.0 * i * i / (steps * steps));
+    vec2 d = u - c;
+    sum += texture(t, c + vec2(d.x * cos(a) - d.y * sin(a), d.x * sin(a) + d.y * cos(a))) * w; total += w;
+  }
+  return sum / total;
+}
+// The map that stretches a unit square onto four corners.
+mat3 squareToQuad(vec2 a, vec2 b, vec2 c, vec2 d) {
+  vec2 e = b - c, f = d - c, s = a - b + c - d;
+  float det = e.x * f.y - f.x * e.y;
+  det = abs(det) < 1e-6 ? 1e-6 : det;
+  float g = (s.x * f.y - f.x * s.y) / det, h = (e.x * s.y - s.x * e.y) / det;
+  return mat3(b.x - a.x + g * b.x, b.y - a.y + g * b.y, g, d.x - a.x + h * d.x, d.y - a.y + h * d.y, h, a.x, a.y, 1.0);
+}
+float ConvertSampleR8(vec4 c) { return c.r; }
+vec4 ConvertTexture0Format(vec4 c) { return c; }
+vec4 Desaturate(vec3 c, float a) { return vec4(mix(c, vec3(dot(c, vec3(0.3, 0.59, 0.11))), a), 1.0); }
+vec3 ContrastSaturationBrightness(vec3 c, float b, float s, float k) { c *= b; return mix(vec3(0.5), mix(vec3(dot(c, vec3(0.2125, 0.7154, 0.0721))), c, s), k); }
 vec4 blurAlong(sampler2D t, vec2 u, vec2 d, vec3 at, vec4 w) {
   vec4 c = texture(t, u) * w.x;
   c += (texture(t, u + d * at.x) + texture(t, u - d * at.x)) * w.y;
   c += (texture(t, u + d * at.y) + texture(t, u - d * at.y)) * w.z;
   return c + (texture(t, u + d * at.z) + texture(t, u - d * at.z)) * w.w;
 }
-vec2 rotateVec2(vec2 v, float a) { float s = sin(a), c = cos(a); return vec2(v.x * c - v.y * s, v.x * s + v.y * c); }
+vec2 turnVec2(vec2 v, float a) { float s = sin(a), c = cos(a); return vec2(v.x * c - v.y * s, v.x * s + v.y * c); }
 float greyscale(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 vec3 rgb2hsv(vec3 c) {
   vec4 p = mix(vec4(c.bg, -1.0, 2.0 / 3.0), vec4(c.gb, 0.0, -1.0 / 3.0), step(c.b, c.g));
@@ -102,6 +160,8 @@ vec4 ApplyComposite(vec4 was, vec4 now) {
 }
 `;
 
+  const helpers = ['rotateVec2', ...[...COMMON.matchAll(/^(?:float|vec[234]|mat3) (\w+)\(/gm)].map((m) => m[1])];
+
   const annotated = (line) => {
     const m = /\/\/\s*(\{.*\})\s*$/.exec(line);
     if (!m) return {};
@@ -135,8 +195,12 @@ vec4 ApplyComposite(vec4 was, vec4 now) {
         .replace(/\[\s*(\d+)\.0\s*\]/g, '[$1]')
         .replace(/\[([^\[\]]*[A-Za-z_][^\[\]]*)\]/g, '[int($1)]');
     let depth = 0;
+    // Names declared with different types in different places are left alone.
+    const types = {};
+    for (const [, type, name] of source.matchAll(/\b(float|vec[234]|mat[34])\s+(\w+)/g)) types[name] = types[name] && types[name] !== type ? 'mixed' : type;
     return source.split('\n').map((line) => {
       line = line.replace(/\/\/.*$/, '');
+      if (/^\s*#\s*require\b/.test(line)) return '';
       if (/^\s*#/.test(line)) {
         const d = /^\s*#\s*define\s+(\w+)\s+(.*)$/.exec(line);
         // Theirs wins over a helper of the same name.
@@ -146,21 +210,29 @@ vec4 ApplyComposite(vec4 was, vec4 now) {
       line = numbers(line).replace(/\b([A-Z][A-Z0-9_]*)\b/g, (w) => (w in combos ? `float(${w})` : w));
       const inside = depth > 0;
       depth += (line.match(/\{/g) ?? []).length - (line.match(/\}/g) ?? []).length;
-      return inside ? squeeze(line.replace(/\bconst\s+/g, '')) : line;
+      return inside ? squeeze(line.replace(/\bconst\s+/g, ''), types) : line;
     }).join('\n');
   }
 
+  const parts = { float: 1, vec2: 2, vec3: 3 };
   /** `vec2 a = <four values>;` keeps the first two in their language. Saying the type does the same here. */
-  function squeeze(line) {
-    const m = /^(\s*)(float|vec2|vec3)(\s+\w+\s*=\s*)([^;]+);\s*$/.exec(line);
-    if (!m) return line;
+  function squeeze(line, types) {
+    let m = /^(\s*)(float|vec2|vec3)(\s+\w+\s*=\s*)([^;]+);\s*$/.exec(line);
+    if (!m) {
+      // The same for a variable that already has a type, or some of its parts.
+      const set = /^(\s*)(\w+)(\.[xyzwrgba]+)?(\s*[-+*/]?=\s*)(?!=)([^;]+);\s*$/.exec(line);
+      const count = set && (set[3] ? set[3].length - 1 : parts[types[set[2]]]);
+      const type = Object.keys(parts).find((t) => parts[t] === count);
+      if (!type) return line;
+      m = [line, set[1], '', set[2] + (set[3] ?? '') + set[4], set[5], type];
+    }
     let depth = 0;
     for (const c of m[4]) {
       if (c === '(' || c === '[') depth++;
       else if (c === ')' || c === ']') depth--;
       else if (c === ',' && !depth) return line;
     }
-    return `${m[1]}${m[2]}${m[3]}${m[2]}(${m[4]});`;
+    return `${m[1]}${m[2]}${m[3]}${m[5] ?? m[2]}(${m[4]});`;
   }
 
   const VARYING = /^\s*varying\s+(\w+)\s+(\w+)\s*(\[[^\]]*\])?\s*;/gm;
@@ -218,9 +290,14 @@ vec4 ApplyComposite(vec4 was, vec4 now) {
     }
     combos.BLENDMODE ??= 0;
     const defines = Object.entries(combos).filter(([k]) => /^\w+$/.test(k)).map(([k, v]) => `#define ${k} ${Math.trunc(Number(v)) || 0}`).join('\n');
-    const head = `#version 300 es\nprecision highp float;\nprecision highp int;\n${defines}\n#define GLSL 1\n`;
+    const head = `#version 300 es\nprecision highp float;\nprecision highp int;\n${defines}\n#undef GLSL\n#define GLSL 1\n`;
     // The switches decide first, so what is left has no branches to confuse things.
-    const prepare = (s) => loosen(live(s, { ...combos, GLSL: 1 }), combos);
+    const prepare = (s) => {
+      s = loosen(live(s, { ...combos, GLSL: 1 }), combos);
+      // One that brings its own copy of a helper keeps it, under another name.
+      for (const name of helpers) if (new RegExp(`\\b(float|vec[234]|mat3)\\s+${name}\\s*\\(`).test(s)) s = s.replace(new RegExp(`\\b${name}\\b`, 'g'), `${name}_own`);
+      return s;
+    };
     let v = prepare(vert), f = prepare(frag);
 
     const outs = varyings(v), ins = varyings(f);
@@ -239,7 +316,7 @@ vec4 ApplyComposite(vec4 was, vec4 now) {
     f = f.replace(/\bvoid\s+main\s*\(\s*(void)?\s*\)/, 'void main_()');
     f = `out vec4 result_;\n#define gl_FragColor result_\n${f}\nvoid main() { ${copies.join(' ')} main_(); }\n`;
     // Helpers use g_Texture0 only through macros, so its declaration may come later.
-    const sources = [head + COMMON + v, head + COMMON + f];
+    const sources = [head + LOOSE + COMMON + v, head + LOOSE + COMMON + f];
 
     const p = gl.createProgram();
     for (const [i, type] of [gl.VERTEX_SHADER, gl.FRAGMENT_SHADER].entries()) {

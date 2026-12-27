@@ -20,6 +20,19 @@
   let deleting = $state(0);
   let chosen = $state<number[]>([]);
   let done = $state(0);
+  let assets = $state<string | null>(null);
+  api.assetsFolder().then((a) => (assets = a), () => {});
+
+  async function chooseAssets() {
+    try {
+      const picked = await api.chooseAssets();
+      if (!picked) return;
+      assets = picked;
+      store.say('Folder saved. Add a wallpaper again to use the real pictures in it.');
+    } catch (e) {
+      store.say(`${e}`);
+    }
+  }
 
   const kinds = { video: 'Video', web: 'Web page', scene: 'Scene' };
 
@@ -234,6 +247,14 @@
       <button class="btn" onclick={() => findWallpapers(false)} disabled={importing}><FolderOpen size={17} />Folder</button>
       <button class="btn" onclick={() => findWallpapers(true)} disabled={importing}><FileArchive size={17} />Zip file</button>
     </div>
+    <p class="quiet note">
+      {#if assets}
+        Using your assets folder for petals, leaves, snow and more.
+      {:else}
+        Own Wallpaper Engine? Choose its assets folder to get its real petals, leaves and snow.
+      {/if}
+      <button class="link" onclick={chooseAssets} title={assets}>{assets ? 'Change folder' : 'Choose assets folder'}</button>
+    </p>
   </section>
 
   <section>
@@ -401,6 +422,12 @@
 
   .add:hover {
     border-color: var(--mist);
+  }
+
+  .link {
+    color: var(--foam);
+    text-decoration: underline;
+    text-underline-offset: 3px;
   }
 
   .engine .row {

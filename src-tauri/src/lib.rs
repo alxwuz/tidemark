@@ -557,7 +557,8 @@ async fn add_wallpaper(app: AppHandle, index: usize) -> Res<i64> {
     let name = random_name()?;
     let dest = state.media_dir.join(&name);
     if kind == wallpaper_engine::Kind::Scene {
-        if let Err(e) = convert_scene(&project.folder, &entry, &dest) {
+        let assets = state.core().db.get::<PathBuf>("assets");
+        if let Err(e) = convert_scene(&project.folder, &entry, &dest, assets) {
             let _ = std::fs::remove_dir_all(&dest);
             return Err(format!("\"{}\" could not be added. {e}", project.title));
         }
@@ -574,10 +575,10 @@ async fn add_wallpaper(app: AppHandle, index: usize) -> Res<i64> {
     id.map_err(text)
 }
 
-fn convert_scene(folder: &Path, entry: &Path, dest: &Path) -> Res<()> {
+fn convert_scene(folder: &Path, entry: &Path, dest: &Path, assets: Option<PathBuf>) -> Res<()> {
     let file = entry.with_extension("json");
     let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("scene.json");
-    scene::convert(folder, name, dest)?;
+    scene::convert(folder, name, dest, assets)?;
     // Its settings and gallery picture are read from here later.
     std::fs::copy(folder.join("project.json"), dest.join("project.json")).map_err(text)?;
     let preview = wallpaper_engine::manifest(folder).and_then(|m| Some(m["preview"].as_str()?.to_owned()));
@@ -587,6 +588,24 @@ fn convert_scene(folder: &Path, entry: &Path, dest: &Path) -> Res<()> {
         }
     }
     Ok(())
+}
+
+/// The user's own copy of Wallpaper Engine's shared pictures, if they chose one
+/// and it is still there.
+#[tauri::command]
+fn assets_folder(state: State<App>) -> Option<PathBuf> {
+    state.core().db.get::<PathBuf>("assets").filter(|a| scene::is_assets(a))
+}
+
+/// Remembers where that folder is. Nothing is copied until a wallpaper needs it.
+#[tauri::command]
+async fn choose_assets(app: AppHandle) -> Res<Option<PathBuf>> {
+    let picked = app.dialog().file().set_title("Choose Wallpaper Engine's assets folder").blocking_pick_folder();
+    let Some(folder) = picked.and_then(|f| f.into_path().ok()) else { return Ok(None) };
+    let found = [folder.clone(), folder.join("assets")].into_iter().find(|f| scene::is_assets(f));
+    let found = found.ok_or("That isn't Wallpaper Engine's assets folder. It has a folder called materials in it.")?;
+    app.state::<App>().core().db.set("assets", &found).map_err(text)?;
+    Ok(Some(found))
 }
 
 /// The settings a wallpaper offers, as its maker wrote them.
@@ -775,6 +794,8 @@ pub fn run() {
             import_backgrounds,
             delete_background,
             wallpaper_options,
+            assets_folder,
+            choose_assets,
             find_wallpapers,
             add_wallpaper,
             music,

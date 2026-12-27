@@ -350,7 +350,7 @@
     }
     return texture(n, n, px, true);
   }
-  let plainNoise, normalNoise, white;
+  let plainNoise, normalNoise, white, black, flat;
 
   // ---- pictures ----
 
@@ -460,7 +460,9 @@
       }
       if (name.startsWith('_rt_')) return behind ?? now;
       if (name === 'util/white') return white;
-      if (name === 'util/noise' || name === 'util/clouds_256') return plainNoise;
+      if (/^util\/(noise|clouds_256|perlin_256)$/.test(name) && !SCENE.textures[name]) return plainNoise;
+      if (name === 'util/black') return (black ??= texture(1, 1, new Uint8Array([0, 0, 0, 255])));
+      if (/^util\/(flatnormal|noflow)$/.test(name)) return (flat ??= texture(1, 1, new Uint8Array([128, 128, name.endsWith('normal') ? 255 : 0, 255])));
       return picture(name) ?? (/normal/.test(name) ? normalNoise : null);
     };
 
@@ -633,10 +635,15 @@
   const dots = {};
   // Stand-ins for pictures that stay inside Wallpaper Engine itself, by what they are called.
   const KINDS = [
-    // The shared "Leaves" preset is really small red petals.
-    ['redpetal', /nature\/leaves/i],
+    // The shared leaf pictures, by what kind of leaf each one is.
+    ['redmaple', /nature\/leaves[12]$/i],
+    ['goldmaple', /nature\/leaves[34]$/i],
+    ['redleaf', /nature\/leaves[56]$/i],
+    ['greenleaf', /nature\/leaves[78]$/i],
+    ['brownleaf', /nature\/leaves/i],
+    ['redmaple', /maple|momiji|枫|楓/i],
     ['petal', /petal|blossom|sakura|cherry|flower|rose|樱|櫻|桜|花/i],
-    ['leaf', /leaf|leaves|maple|叶|葉/i],
+    ['leaf', /leaf|leaves|叶|葉/i],
     ['flake', /flake|snow_?\d|snowfall_detail/i],
     ['ember', /ember|fire(?!fl|work)|flame|lava|火/i],
     ['ring', /ring|circle|ripple/i],
@@ -658,6 +665,42 @@
     }
     return 'halo';
   }
+  const fade = (g, from, to) => {
+    const f = g.createLinearGradient(-30, -44, 30, 44);
+    f.addColorStop(0, from);
+    f.addColorStop(1, to);
+    return f;
+  };
+  const veins = (g, lines) => {
+    g.strokeStyle = 'rgb(50 20 10 / 0.45)';
+    g.lineWidth = 2.5;
+    g.beginPath();
+    for (const [x0, y0, x1, y1] of lines) { g.moveTo(x0, y0); g.lineTo(x1, y1); }
+    g.stroke();
+  };
+  function leaf(g, from, to) {
+    g.fillStyle = fade(g, from, to);
+    g.beginPath();
+    g.moveTo(0, -56);
+    g.bezierCurveTo(38, -26, 36, 22, 0, 46);
+    g.bezierCurveTo(-36, 22, -38, -26, 0, -56);
+    g.fill();
+    veins(g, [[0, -46, 0, 60], ...[-12, 10, 30].flatMap((y) => [[0, y, 18, y - 16], [0, y, -18, y - 16]])]);
+  }
+  function maple(g, from, to) {
+    // Five pointed lobes around the stem, the middle one longest.
+    g.fillStyle = fade(g, from, to);
+    g.beginPath();
+    const lobes = [[-2.35, 40], [-1.2, 50], [0, 60], [1.2, 50], [2.35, 40]];
+    g.moveTo(0, 26);
+    const at = (a, r) => [Math.sin(a) * r, 8 - Math.cos(a) * r];
+    lobes.forEach(([a, r], i) => {
+      for (const [turn, part] of [[-0.42, 0.42], [-0.24, 0.72], [-0.13, 0.66], [0, 1], [0.13, 0.66], [0.24, 0.72], [0.42, 0.42]]) g.lineTo(...at(a + turn, r * part));
+      if (i < 4) g.lineTo(...at((a + lobes[i + 1][0]) / 2, 15));
+    });
+    g.fill();
+    veins(g, [[0, 8, 0, 60], ...lobes.map(([a, r]) => [0, 8, ...at(a, r * 0.8)])]);
+  }
   const shapes = {
     ember(g) {
       const f = g.createRadialGradient(0, 0, 2, 0, 0, 58);
@@ -676,16 +719,6 @@
       g.fillStyle = '#fff';
       g.beginPath(); g.moveTo(-22, -40); g.lineTo(26, -32); g.lineTo(20, 42); g.lineTo(-28, 34); g.fill();
     },
-    redpetal(g) {
-      const f = g.createLinearGradient(-20, -50, 24, 50);
-      f.addColorStop(0, '#ff8f80'); f.addColorStop(0.5, '#e2504f'); f.addColorStop(1, '#a92a38');
-      g.fillStyle = f;
-      g.beginPath();
-      g.moveTo(-6, 54);
-      g.bezierCurveTo(-46, 22, -36, -36, 8, -54);
-      g.bezierCurveTo(40, -22, 38, 28, -6, 54);
-      g.fill();
-    },
     petal(g) {
       const f = g.createLinearGradient(0, -52, 0, 54);
       f.addColorStop(0, '#fff3f6'); f.addColorStop(0.55, '#ffc4d6'); f.addColorStop(1, '#f48fb1');
@@ -698,22 +731,12 @@
       g.bezierCurveTo(42, -34, 44, 24, 0, 54);
       g.fill();
     },
-    leaf(g) {
-      const f = g.createLinearGradient(-30, -40, 30, 40);
-      f.addColorStop(0, '#e9a13b'); f.addColorStop(1, '#b4481e');
-      g.fillStyle = f;
-      g.beginPath();
-      g.moveTo(0, -56);
-      g.bezierCurveTo(38, -26, 36, 22, 0, 46);
-      g.bezierCurveTo(-36, 22, -38, -26, 0, -56);
-      g.fill();
-      g.strokeStyle = 'rgb(90 35 15 / 0.7)';
-      g.lineWidth = 2.5;
-      g.beginPath();
-      g.moveTo(0, -46); g.lineTo(0, 60);
-      for (const y of [-20, 2, 22]) { g.moveTo(0, y + 8); g.lineTo(18, y - 8); g.moveTo(0, y + 8); g.lineTo(-18, y - 8); }
-      g.stroke();
-    },
+    leaf: (g) => leaf(g, '#e9a13b', '#b4481e'),
+    redleaf: (g) => leaf(g, '#d8604a', '#8e2f28'),
+    greenleaf: (g) => leaf(g, '#6f9f45', '#33602b'),
+    brownleaf: (g) => leaf(g, '#b98238', '#6d4420'),
+    redmaple: (g) => maple(g, '#f0664f', '#a82a2c'),
+    goldmaple: (g) => maple(g, '#f2b440', '#b86a1c'),
     flake(g) {
       g.strokeStyle = '#fff';
       g.lineWidth = 5;
@@ -759,7 +782,7 @@
       const name = Object.keys(SCENE.particles).find((n) => SCENE.particles[n] === def);
       Object.defineProperty(def, 'kind', { value: kindOf(def, name) });
       // The real ones are little films of something turning over. One picture has to be turned instead.
-      if (/petal|leaf|feather|paper/.test(def.kind)) def.tumble = def.sequencemultiplier ?? 1;
+      if (/petal|leaf|maple|feather|paper/.test(def.kind)) def.tumble = def.sequencemultiplier ?? 1;
     }
     const { kind } = def;
     if (!dots[kind]) {

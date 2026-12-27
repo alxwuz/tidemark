@@ -42,7 +42,7 @@ Wallpapers that have settings show an **Options** button once you pick them. Tha
 | Scene | Mostly: layers, effects, particles, text, sound, scripts and layers that follow the mouse. Some look a little different, because pictures and sounds built into Wallpaper Engine itself aren't in the files. Moving characters are new and may stay still. No 3D scenes, and sound visualisers stay quiet |
 | Application | No, these are Windows programs |
 
-Some petals, leaves, snow and glows are pictures inside Wallpaper Engine itself, so a wallpaper's files only name them, and Tidemark draws its own. To get the real ones, add the wallpaper on a computer that has Wallpaper Engine, or copy its `assets` folder (in `steamapps/common/wallpaper_engine`) next to the wallpaper's folder first.
+Some petals, leaves, snow and glows are pictures inside Wallpaper Engine itself, so a wallpaper's files only name them, and Tidemark draws its own. If you own it, open **Backgrounds** and press **Choose assets folder**. The folder is `steamapps/common/wallpaper_engine/assets`. The pictures stay on your computer. Wallpapers you add after that use the real ones.
 
 Sound from wallpapers is off until you turn it on in **Backgrounds**. Scenes added with Tidemark 0.1.0 still work, but add them again to get particles, text and sound.
 

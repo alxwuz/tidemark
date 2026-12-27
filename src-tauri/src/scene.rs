@@ -37,13 +37,20 @@ struct Files {
 
 /// Where Wallpaper Engine keeps the pictures and effects that wallpapers share:
 /// in Steam next to the workshop, or copied beside the wallpaper by hand.
-fn find_assets(folder: &Path) -> Option<PathBuf> {
+fn find_assets(folder: &Path, chosen: Option<PathBuf>) -> Option<PathBuf> {
+    if let Some(chosen) = chosen.filter(|a| is_assets(a)) {
+        return Some(chosen);
+    }
     let folder = folder.canonicalize().ok()?;
     folder
         .ancestors()
         .take(6)
         .flat_map(|up| [up.join("assets"), up.join("common/wallpaper_engine/assets")])
-        .find(|a| a.join("materials").is_dir())
+        .find(|a| is_assets(a))
+}
+
+pub fn is_assets(folder: &Path) -> bool {
+    folder.join("materials/particle").is_dir()
 }
 
 enum Own {
@@ -53,7 +60,7 @@ enum Own {
 }
 
 impl Files {
-    fn open(folder: &Path, scene: &str) -> Res<Files> {
+    fn open(folder: &Path, scene: &str, assets: Option<PathBuf>) -> Res<Files> {
         let packed = Path::new(scene).with_extension("pkg");
         let own: Res<Own> = match crate::wallpaper_engine::inside(folder, &packed.to_string_lossy()) {
             Some(path) => {
@@ -63,7 +70,7 @@ impl Files {
             }
             None => Ok(Own::Folder(folder.to_owned())),
         };
-        Ok(Files { own: own?, assets: find_assets(folder) })
+        Ok(Files { own: own?, assets: find_assets(folder, assets) })
     }
 
     fn get(&self, name: &str) -> Option<Vec<u8>> {
@@ -125,8 +132,8 @@ fn read_index(data: &[u8]) -> Option<HashMap<String, (usize, usize)>> {
 }
 
 /// Writes the converted wallpaper into `to`, with "index.html" as its page.
-pub fn convert(folder: &Path, scene: &str, to: &Path) -> Res<()> {
-    let files = Files::open(folder, scene)?;
+pub fn convert(folder: &Path, scene: &str, to: &Path, assets: Option<PathBuf>) -> Res<()> {
+    let files = Files::open(folder, scene, assets)?;
     let source = files.json(scene).ok_or("The scene file can't be read.")?;
     let mut textures = Textures { files: &files, to, done: Map::new(), names: HashMap::new() };
     let mut shaders = Map::new();
@@ -610,10 +617,15 @@ mod tests {
         std::fs::create_dir_all(&assets).unwrap();
         std::fs::write(assets.join("petal.tex"), "real").unwrap();
         std::fs::write(wallpaper.join("scene.json"), "{}").unwrap();
-        let files = Files::open(&wallpaper, "scene.json").unwrap();
+        let files = Files::open(&wallpaper, "scene.json", None).unwrap();
         assert_eq!(files.get("materials/particle/petal.tex").unwrap(), b"real");
         assert_eq!(files.get("scene.json").unwrap(), b"{}");
         assert!(files.get("materials/particle/none.tex").is_none());
+        let chosen = root.join("mine");
+        std::fs::create_dir_all(chosen.join("materials/particle")).unwrap();
+        std::fs::write(chosen.join("materials/particle/petal.tex"), "chosen").unwrap();
+        let files = Files::open(&wallpaper, "scene.json", Some(chosen)).unwrap();
+        assert_eq!(files.get("materials/particle/petal.tex").unwrap(), b"chosen");
         std::fs::remove_dir_all(&root).unwrap();
     }
 
