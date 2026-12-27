@@ -21,7 +21,6 @@
   <button class="icon-btn" title="Music" aria-label="Music" aria-expanded={store.panel === 'music'} onclick={() => store.togglePanel('music')}>
     <Music size={20} />
   </button>
-  <span></span>
   <button class="icon-btn" title={full ? 'Leave fullscreen (F)' : 'Fullscreen (F)'} aria-label="Fullscreen" onclick={() => store.toggleMode('focus')}>
     {#if full}<Minimize size={20} />{:else}<Maximize size={20} />{/if}
   </button>
@@ -41,9 +40,5 @@
   nav.idle {
     opacity: 0;
     pointer-events: none;
-  }
-
-  span {
-    width: var(--s4);
   }
 </style>
