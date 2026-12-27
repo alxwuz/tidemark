@@ -7,6 +7,8 @@
 
   const EDGE = 20;
   const SNAP = 30;
+  /** Where the free area starts, below the window buttons on macOS. */
+  const high = $derived(EDGE + store.inset);
   const s = $derived(store.settings);
   const c = $derived(music.colours);
   const slim = $derived(s.music_style === 'slim');
@@ -19,7 +21,7 @@
   let drag = $state<{ dx: number; dy: number; x: number; y: number; moved: boolean } | null>(null);
   const free = $derived({
     x: Math.max(0, area.w - (store.panel ? 400 : 0) - size.w - EDGE * 2),
-    y: Math.max(0, area.h - size.h - EDGE * 2),
+    y: Math.max(0, area.h - size.h - EDGE * 2 - store.inset),
   });
 
   function settle(v: number, most: number) {
@@ -28,8 +30,8 @@
   }
   const wanted = $derived(
     drag?.moved
-      ? { x: EDGE + settle(drag.x - EDGE, free.x), y: EDGE + settle(drag.y - EDGE, free.y) }
-      : { x: EDGE + s.music_x * free.x, y: EDGE + s.music_y * free.y },
+      ? { x: EDGE + settle(drag.x - EDGE, free.x), y: high + settle(drag.y - high, free.y) }
+      : { x: EDGE + s.music_x * free.x, y: high + s.music_y * free.y },
   );
   /** Never over the buttons at the top right. */
   const at = $derived({ x: wanted.x, y: wanted.x + size.w > area.w - 380 && !store.panel ? Math.max(66, wanted.y) : wanted.y });
@@ -63,7 +65,7 @@
   }
   function up() {
     if (drag?.moved && !slim) {
-      store.set({ music_x: free.x ? (at.x - EDGE) / free.x : 1, music_y: free.y ? (at.y - EDGE) / free.y : 1 });
+      store.set({ music_x: free.x ? (at.x - EDGE) / free.x : 1, music_y: free.y ? (at.y - high) / free.y : 1 });
     } else if (drag && !drag.moved) {
       store.togglePanel('music');
     }
@@ -87,7 +89,7 @@
 <section
   aria-label="Now playing"
   {@attach measure}
-  class={['bar', s.music_style, { idle, dragging: drag?.moved, right, top: slim && s.music_y < 0.5, panel: store.panel }]}
+  class={['bar', s.music_style, { idle, dragging: drag?.moved, right, top: slim && s.music_y < 0.5, buttons: store.inset > 0, panel: store.panel }]}
   style:transform={slim ? null : `translate(${at.x}px, ${at.y}px)`}
   style:--bar={c.bar}
   style:--text={c.text}
@@ -278,6 +280,10 @@
   .slim.top {
     top: 0;
     bottom: auto;
+  }
+
+  .slim.top.buttons {
+    padding-left: 84px;
   }
 
   .slim.panel {

@@ -638,6 +638,9 @@
     ['petal', /petal|blossom|sakura|cherry|flower|rose|樱|櫻|桜|花/i],
     ['leaf', /leaf|leaves|maple|叶|葉/i],
     ['flake', /flake|snow_?\d|snowfall_detail/i],
+    ['ember', /ember|fire(?!fl|work)|flame|lava|火/i],
+    ['ring', /ring|circle|ripple/i],
+    ['paper', /confetti|paper|ribbon/i],
     ['heart', /heart|love|心/i],
     ['bubble', /bubble|泡/i],
     ['feather', /feather|羽/i],
@@ -656,6 +659,23 @@
     return 'halo';
   }
   const shapes = {
+    ember(g) {
+      const f = g.createRadialGradient(0, 0, 2, 0, 0, 58);
+      f.addColorStop(0, '#fffbe0'); f.addColorStop(0.2, '#ffc04a'); f.addColorStop(0.5, 'rgb(255 96 20 / 0.55)'); f.addColorStop(1, 'rgb(180 20 0 / 0)');
+      g.fillStyle = f;
+      g.fillRect(-64, -64, 128, 128);
+    },
+    ring(g) {
+      g.strokeStyle = 'rgb(255 255 255 / 0.9)';
+      g.lineWidth = 4;
+      g.shadowColor = '#fff';
+      g.shadowBlur = 8;
+      g.beginPath(); g.arc(0, 0, 48, 0, 7); g.stroke();
+    },
+    paper(g) {
+      g.fillStyle = '#fff';
+      g.beginPath(); g.moveTo(-22, -40); g.lineTo(26, -32); g.lineTo(20, 42); g.lineTo(-28, 34); g.fill();
+    },
     redpetal(g) {
       const f = g.createLinearGradient(-20, -50, 24, 50);
       f.addColorStop(0, '#ff8f80'); f.addColorStop(0.5, '#e2504f'); f.addColorStop(1, '#a92a38');
@@ -739,7 +759,7 @@
       const name = Object.keys(SCENE.particles).find((n) => SCENE.particles[n] === def);
       Object.defineProperty(def, 'kind', { value: kindOf(def, name) });
       // The real ones are little films of something turning over. One picture has to be turned instead.
-      if (/petal|leaf|feather/.test(def.kind)) def.tumble = def.sequencemultiplier ?? 1;
+      if (/petal|leaf|feather|paper/.test(def.kind)) def.tumble = def.sequencemultiplier ?? 1;
     }
     const { kind } = def;
     if (!dots[kind]) {
@@ -752,6 +772,13 @@
         shapes[kind](g);
         return (dots[kind] = texture(n, n, c, false));
       }
+      // Layered smooth noise, so fog and smoke have wisps instead of being round.
+      const layers = [4, 8, 16, 32].map((cells) => ({ cells, grid: Array.from({ length: (cells + 1) ** 2 }, Math.random) }));
+      const cloud = (x, y) => layers.reduce((sum, { cells, grid }, i) => {
+        const gx = (x / n) * cells, gy = (y / n) * cells, ix = Math.floor(gx), iy = Math.floor(gy);
+        const fx = WEMath.smoothStep(0, 1, gx - ix), fy = WEMath.smoothStep(0, 1, gy - iy), at = (a, b) => grid[b * (cells + 1) + a];
+        return sum + WEMath.mix(WEMath.mix(at(ix, iy), at(ix + 1, iy), fx), WEMath.mix(at(ix, iy + 1), at(ix + 1, iy + 1), fx), fy) * 0.53 / 2 ** i;
+      }, 0);
       const px = new Uint8Array(n * n * 4);
       for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
         const u = (x + 0.5) / n * 2 - 1, v = (y + 0.5) / n * 2 - 1, d = Math.hypot(u, v);
@@ -759,7 +786,7 @@
         if (kind === 'star') a = Math.max(a * 0.5, Math.max(0, 1 - d) * 0.05 / (0.03 + Math.min(Math.abs(u), Math.abs(v)) * 2.2));
         if (kind === 'shaft') a = Math.exp(-u * u * 14) * Math.max(0, 1 - v * v) ** 1.5 * 0.7;
         if (kind === 'drop') a = Math.exp(-u * u * 90) * Math.max(0, 1 - v * v);
-        if (kind === 'puff') a = Math.max(0, 1 - d) ** 1.3 * 0.6;
+        if (kind === 'puff') a = Math.max(0, 1 - d) ** 0.9 * WEMath.smoothStep(0.25, 0.85, cloud(x, y)) * 0.9;
         px.set([255, 255, 255, clamp01(a) * 255], (y * n + x) * 4);
       }
       dots[kind] = texture(n, n, px, false);

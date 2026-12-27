@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 
 export type Phase = 'focus' | 'short_break' | 'long_break';
-export type Mode = 'normal' | 'focus' | 'mini';
+export type Mode = 'normal' | 'focus';
 
 export interface Snapshot {
   phase: Phase;
@@ -35,7 +35,6 @@ export interface Settings {
   shortcuts_on: boolean;
   shortcut_toggle: string;
   shortcut_skip: string;
-  shortcut_mini: string;
   focus_bg: string;
   break_bg: string | null;
   tuning: Record<string, Tuning>;

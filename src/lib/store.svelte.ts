@@ -22,11 +22,13 @@ class Store {
   found = $state<FoundWallpaper[] | null>(null);
   server = { app: '', web: '' };
   sounds: string[] = [];
-  mac = false;
+  mac = $state(false);
 
   calm = $derived(
     this.settings?.motion === 'reduced' || (this.settings?.motion === 'system' && this.systemCalm),
   );
+  /** On macOS the background runs under the window buttons, so things at the top start lower. */
+  inset = $derived(this.mac && this.mode !== 'focus' ? 22 : 0);
   onBreak = $derived(!!this.timer && this.timer.phase !== 'focus');
   activeTask = $derived(this.tasks.find((t) => t.id === this.timer?.active_task));
 
@@ -59,7 +61,6 @@ class Store {
   }
 
   async setMode(mode: Mode) {
-    if (mode === 'mini') this.panel = null;
     try {
       this.mode = await api.setMode(mode);
     } catch (e) {
@@ -100,10 +101,7 @@ export async function start() {
 
   await Promise.all([
     listen<Snapshot>('timer', (e) => (store.timer = e.payload)),
-    listen<Mode>('mode', (e) => {
-      store.mode = e.payload;
-      if (e.payload === 'mini') store.panel = null;
-    }),
+    listen<Mode>('mode', (e) => (store.mode = e.payload)),
     listen<boolean>('visible', (e) => {
       shown = e.payload;
       updateVisible();

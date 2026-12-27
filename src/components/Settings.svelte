@@ -12,11 +12,10 @@
   const s = $derived(store.settings);
   const soundNames: Record<string, string> = { bell: 'Bell', chimes: 'Chimes', marimba: 'Marimba', bowl: 'Singing bowl', wave: 'Wave' };
 
-  type Key = 'shortcut_toggle' | 'shortcut_skip' | 'shortcut_mini';
+  type Key = 'shortcut_toggle' | 'shortcut_skip';
   const keys: { key: Key; name: string }[] = [
     { key: 'shortcut_toggle', name: 'Start or pause' },
     { key: 'shortcut_skip', name: 'Skip' },
-    { key: 'shortcut_mini', name: 'Mini window' },
   ];
   let recording = $state<Key | null>(null);
 
@@ -102,7 +101,6 @@
       <dt>S</dt><dd>Skip</dd>
       <dt>R</dt><dd>Reset</dd>
       <dt>F</dt><dd>Fullscreen</dd>
-      <dt>M</dt><dd>Mini window</dd>
     </dl>
   </section>
 </Drawer>

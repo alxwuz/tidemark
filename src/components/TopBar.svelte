@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ChartNoAxesColumn, Image, ListTodo, Maximize, Minimize, Music, PictureInPicture2, SlidersHorizontal } from '@lucide/svelte';
+  import { ChartNoAxesColumn, Image, ListTodo, Maximize, Minimize, Music, SlidersHorizontal } from '@lucide/svelte';
   import { store, type Panel } from '../lib/store.svelte';
 
   let { idle }: { idle: boolean } = $props();
@@ -22,9 +22,6 @@
     <Music size={20} />
   </button>
   <span></span>
-  <button class="icon-btn" title="Mini window (M)" aria-label="Mini window" onclick={() => store.setMode('mini')}>
-    <PictureInPicture2 size={20} />
-  </button>
   <button class="icon-btn" title={full ? 'Leave fullscreen (F)' : 'Fullscreen (F)'} aria-label="Fullscreen" onclick={() => store.toggleMode('focus')}>
     {#if full}<Minimize size={20} />{:else}<Maximize size={20} />{/if}
   </button>
@@ -33,7 +30,7 @@
 <style>
   nav {
     position: absolute;
-    top: calc(var(--s4) + var(--top));
+    top: calc(var(--s4) + var(--strip));
     right: var(--s5);
     display: flex;
     gap: var(--s1);

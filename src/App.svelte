@@ -7,7 +7,6 @@
   import Background from './components/Background.svelte';
   import Gallery from './components/Gallery.svelte';
   import Main from './components/Main.svelte';
-  import Mini from './components/Mini.svelte';
   import MusicBar from './components/MusicBar.svelte';
   import MusicPanel from './components/MusicPanel.svelte';
   import Player from './components/Player.svelte';
@@ -24,7 +23,6 @@
 
   /** Controls fade only while the timer runs, so a new user never loses them. */
   const idle = $derived(still && store.timer.status === 'running' && !store.panel);
-  const mini = $derived(store.mode === 'mini');
   const bg = $derived(pick(allBackgrounds(store.imported), store.settings, store.editing ?? (store.onBreak ? 'break' : 'focus')));
   /** Bright scenes and unknown pictures need more shade behind the text. */
   const strong = $derived(bg.type !== 'scene' || bg.scene === 'fog' || bg.scene === 'lofi');
@@ -63,7 +61,6 @@
       KeyS: api.skip,
       KeyR: api.reset,
       KeyF: () => store.toggleMode('focus'),
-      KeyM: () => store.toggleMode('mini'),
     };
     // Letters by what they type, so other keyboard layouts work too.
     const id = e.code === 'Space' ? 'Space' : `Key${e.key.toUpperCase()}`;
@@ -85,27 +82,25 @@
 <div
   class={['app', { break: store.onBreak, asleep: idle }]}
   style:--water={store.settings.water * 0.85}
-  style:--top={strip === 'top' ? '46px' : '0px'}
+  style:--strip={strip === 'top' ? '46px' : '0px'}
+  style:--top="{(strip === 'top' ? 46 : 0) + store.inset}px"
   style:--bottom={strip === 'bottom' ? '34px' : '0px'}
 >
   <Background />
-  <div class={['shade', { mini, strong }]} style:opacity={mini ? 1 : store.settings.shade}></div>
-  {#if mini}
-    <Mini />
-  {:else}
-    <Tide />
-    <Main {idle} />
-    <TopBar {idle} />
-    {#if store.settings.tasks_on_screen}<TaskList {idle} />{/if}
-    {#if music.track}<MusicBar {idle} />{/if}
-    {#if store.panel === 'music'}<MusicPanel />{/if}
-    {#if store.panel === 'tasks'}<Tasks />{/if}
-    {#if store.panel === 'backgrounds'}<Gallery />{/if}
-    {#if store.panel === 'stats'}<Stats />{/if}
-    {#if store.panel === 'settings'}<Settings />{/if}
-  {/if}
-  <Player {mini} scene={colourSource(bg, store.server.app)} />
-  {#if store.notice && !mini}
+  <div class={['shade', { strong }]} style:opacity={store.settings.shade}></div>
+  {#if store.inset}<div class="handle" data-tauri-drag-region></div>{/if}
+  <Tide />
+  <Main {idle} />
+  <TopBar {idle} />
+  {#if store.settings.tasks_on_screen}<TaskList {idle} />{/if}
+  {#if music.track}<MusicBar {idle} />{/if}
+  {#if store.panel === 'music'}<MusicPanel />{/if}
+  {#if store.panel === 'tasks'}<Tasks />{/if}
+  {#if store.panel === 'backgrounds'}<Gallery />{/if}
+  {#if store.panel === 'stats'}<Stats />{/if}
+  {#if store.panel === 'settings'}<Settings />{/if}
+  <Player scene={colourSource(bg, store.server.app)} />
+  {#if store.notice}
     <p class="notice" role="status" transition:fade={{ duration: 180 }}>{store.notice}</p>
   {/if}
 </div>
@@ -120,6 +115,13 @@
 
   .app.break {
     --accent: var(--shoal);
+  }
+
+  /* Where the title bar would be. It moves the window, as people expect. */
+  .handle {
+    position: absolute;
+    inset: 0 0 auto;
+    height: 30px;
   }
 
   .asleep {
@@ -141,9 +143,6 @@
       radial-gradient(ellipse 50% 34% at 100% 0, rgb(5 20 24 / 0.7) 40%, transparent);
   }
 
-  .shade.mini {
-    background: rgb(5 20 24 / 0.68);
-  }
 
   .notice {
     position: absolute;

@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde::Serialize;
-use tauri::{AppHandle, DragDropEvent, Emitter, LogicalSize, Manager, State, WebviewWindow, WindowEvent};
+use tauri::{AppHandle, DragDropEvent, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
@@ -35,7 +35,6 @@ struct App {
     core: Mutex<Core>,
     sound: sound::Player,
     tray: tray::Tray,
-    window: Mutex<WindowMode>,
     media_dir: PathBuf,
     server: server::Urls,
     /// The last Wallpaper Engine folder looked through. The page picks by number.
@@ -53,13 +52,6 @@ impl App {
 enum Mode {
     Normal,
     Focus,
-    Mini,
-}
-
-struct WindowMode {
-    mode: Mode,
-    /// Size, position and maximised state to go back to after mini mode.
-    before: Option<(tauri::PhysicalSize<u32>, tauri::PhysicalPosition<i32>, bool)>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -204,6 +196,7 @@ fn announce(app: &AppHandle, ended: &Ended, next: &Snapshot) {
 fn run_clock(app: AppHandle) {
     let mut shown = (Status::Idle, -1);
     let mut visible = true;
+    let mut fullscreen = false;
     loop {
         std::thread::sleep(Duration::from_millis(100));
         let state = app.state::<App>();
@@ -233,6 +226,12 @@ fn run_clock(app: AppHandle) {
             if now != visible {
                 visible = now;
                 let _ = app.emit("visible", now);
+            }
+            // The window's own green button also changes this.
+            let now = w.is_fullscreen().unwrap_or(false);
+            if now != fullscreen {
+                fullscreen = now;
+                let _ = app.emit("mode", if now { Mode::Focus } else { Mode::Normal });
             }
         }
     }
@@ -330,7 +329,7 @@ fn save_settings(app: AppHandle, state: State<App>, settings: Settings) -> Res<S
     let (snapshot, shortcuts_changed) = {
         let mut core = state.core();
         let keys = |s: &Settings| {
-            (s.shortcuts_on, s.shortcut_toggle.clone(), s.shortcut_skip.clone(), s.shortcut_mini.clone())
+            (s.shortcuts_on, s.shortcut_toggle.clone(), s.shortcut_skip.clone())
         };
         let changed = keys(&core.settings) != keys(&new);
         core.db.set("settings", &new).map_err(text)?;
@@ -644,71 +643,13 @@ fn delete_music(state: State<App>, id: i64) -> Res<Vec<SavedMusic>> {
     core.db.music().map_err(text)
 }
 
-const MINI: LogicalSize<f64> = LogicalSize::new(300.0, 116.0);
-const SMALLEST: LogicalSize<f64> = LogicalSize::new(720.0, 520.0);
-
-/// Async so the short wait below does not block the window.
+/// Async, because these window calls wait for the main thread.
 #[tauri::command]
 async fn set_mode(app: AppHandle, mode: Mode) -> Res<Mode> {
-    change_mode(&app, mode).map_err(text)
-}
-
-fn change_mode(app: &AppHandle, mode: Mode) -> tauri::Result<Mode> {
-    let Some(w) = app.get_webview_window("main") else { return Ok(Mode::Normal) };
-    let state = app.state::<App>();
-    let mut win = state.window.lock().unwrap_or_else(|e| e.into_inner());
-    if win.mode == mode {
-        return Ok(mode);
+    if let Some(w) = app.get_webview_window("main") {
+        w.set_fullscreen(mode == Mode::Focus).map_err(text)?;
     }
-    match win.mode {
-        Mode::Focus => {
-            w.set_fullscreen(false)?;
-            // macOS animates out of fullscreen and ignores resizes until done.
-            if mode == Mode::Mini && cfg!(target_os = "macos") {
-                std::thread::sleep(Duration::from_millis(900));
-            }
-        }
-        Mode::Mini => leave_mini(&w, win.before.take())?,
-        Mode::Normal => {}
-    }
-    match mode {
-        Mode::Focus => w.set_fullscreen(true)?,
-        Mode::Mini => {
-            let maximized = w.is_maximized()?;
-            if maximized {
-                w.unmaximize()?;
-            }
-            win.before = Some((w.inner_size()?, w.outer_position()?, maximized));
-            // Equal limits rather than set_resizable(false), which on Linux
-            // freezes the window at its old size.
-            w.set_min_size(Some(MINI))?;
-            w.set_decorations(false)?;
-            w.set_size(MINI)?;
-            w.set_max_size(Some(MINI))?;
-            w.set_always_on_top(true)?;
-        }
-        Mode::Normal => {}
-    }
-    win.mode = mode;
-    let _ = app.emit("mode", mode);
     Ok(mode)
-}
-
-fn leave_mini(
-    w: &WebviewWindow,
-    before: Option<(tauri::PhysicalSize<u32>, tauri::PhysicalPosition<i32>, bool)>,
-) -> tauri::Result<()> {
-    w.set_always_on_top(false)?;
-    w.set_max_size(None::<LogicalSize<f64>>)?;
-    w.set_decorations(true)?;
-    if let Some((size, position, maximized)) = before {
-        w.set_size(size)?;
-        w.set_position(position)?;
-        if maximized {
-            w.maximize()?;
-        }
-    }
-    w.set_min_size(Some(SMALLEST))
 }
 
 /// Returns the shortcuts that could not be registered.
@@ -719,7 +660,7 @@ fn register_shortcuts(app: &AppHandle, s: &Settings) -> Vec<String> {
         return vec![];
     }
     let mut errors = vec![];
-    for (combo, action) in [(&s.shortcut_toggle, 0), (&s.shortcut_skip, 1), (&s.shortcut_mini, 2)] {
+    for (combo, action) in [(&s.shortcut_toggle, 0), (&s.shortcut_skip, 1)] {
         if combo.is_empty() {
             continue;
         }
@@ -730,8 +671,7 @@ fn register_shortcuts(app: &AppHandle, s: &Settings) -> Vec<String> {
                 }
                 match action {
                     0 => act(app, Action::Toggle),
-                    1 => act(app, Action::Skip),
-                    _ => toggle_mini(app),
+                    _ => act(app, Action::Skip),
                 }
             })
             .map_err(text)
@@ -742,16 +682,6 @@ fn register_shortcuts(app: &AppHandle, s: &Settings) -> Vec<String> {
         }
     }
     errors
-}
-
-fn toggle_mini(app: &AppHandle) {
-    // Off the main thread: changing mode may wait for an animation.
-    let app = app.clone();
-    std::thread::spawn(move || {
-        let mini = app.state::<App>().window.lock().is_ok_and(|w| w.mode == Mode::Mini);
-        show_main(&app);
-        log(change_mode(&app, if mini { Mode::Normal } else { Mode::Mini }));
-    });
 }
 
 pub fn run() {
@@ -792,7 +722,6 @@ pub fn run() {
                 core: Mutex::new(core),
                 sound: sound::Player::spawn(),
                 tray,
-                window: Mutex::new(WindowMode { mode: Mode::Normal, before: None }),
                 media_dir,
                 server,
                 found: Mutex::new(vec![]),

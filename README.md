@@ -25,10 +25,9 @@ A pomodoro timer for Windows and macOS with live backgrounds. The tide line cros
 | S | Skip |
 | R | Reset |
 | F | Fullscreen |
-| M | Mini window |
-| Esc | Close a panel, or leave fullscreen and mini |
+| Esc | Close a panel, or leave fullscreen |
 
-These work while Tidemark is in front. Shortcuts for other apps are in Settings: Ctrl/⌘ + Alt + Space, S or M.
+These work while Tidemark is in front. Shortcuts for other apps are in Settings: Ctrl/⌘ + Alt + Space or S.
 
 ## Wallpaper Engine
 
@@ -56,7 +55,7 @@ Wallpapers belong to the people who made them. Please don't share copies.
 - Paste a song or playlist link. Mixes and private lists don't work, because YouTube only plays them on its own site.
 - Some owners don't allow their videos to play outside YouTube. Tidemark says so and offers to open them there.
 - The bar comes in four styles: Pill, Slim, Cover and Clear. Its colour can follow the song, follow the background, or be one you pick. Drag it anywhere.
-- YouTube asks for its video to stay visible, so a small one sits in a corner and the mini window pauses the music. There is a **Hide video** switch, off by default. If you use it, YouTube may stop playing here.
+- YouTube asks for its video to stay visible, so a small one sits in a corner. There is a **Hide video** switch, off by default. If you use it, YouTube may stop playing here.
 
 ## Good to know
 

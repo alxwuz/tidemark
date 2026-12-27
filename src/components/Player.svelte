@@ -6,7 +6,7 @@
   import { store } from '../lib/store.svelte';
 
   // Holds the one YouTube player, and keeps music in step with the timer.
-  let { mini, scene }: { mini: boolean; scene: RGB | string } = $props();
+  let { scene }: { scene: RGB | string } = $props();
 
   let frame = $state<HTMLIFrameElement>();
   $effect(() => {
@@ -22,11 +22,6 @@
   $effect(() => {
     const on = store.onBreak && s.music_on_break === 'pause';
     untrack(() => music.hold('break', on));
-  });
-  // A visible player has no room in the mini window.
-  $effect(() => {
-    const on = mini && !away;
-    untrack(() => music.hold('mini', on));
   });
 
   // The bar's colours follow the song, the background, or the user's pick.
@@ -59,7 +54,7 @@
   const HIGH = 224;
   const top = $derived.by(() => {
     const strip = s.music_style === 'slim' ? (s.music_y < 0.5 ? { top: 46, bottom: 0 } : { top: 0, bottom: 46 }) : { top: 0, bottom: 0 };
-    if (s.video_corner === 'top-left') return music.clear(24, 24 + strip.top, 200, HIGH);
+    if (s.video_corner === 'top-left') return music.clear(24, 24 + store.inset + strip.top, 200, HIGH);
     const x = area.w - 224 - (store.panel ? 392 : 0);
     if (s.video_corner === 'top-right') return music.clear(x, 68 + strip.top, 200, HIGH);
     return music.clear(x, area.h - HIGH - 24 - strip.bottom, 200, HIGH, true);
@@ -89,7 +84,7 @@
   <section
     aria-label="YouTube video"
     aria-hidden={away}
-    class={['video', s.video_corner, { away: away || mini, dragging, panel: store.panel }]}
+    class={['video', s.video_corner, { away, dragging, panel: store.panel }]}
     style:top="{top}px"
     style:translate={dragging ? `${dragging.dx}px ${dragging.dy}px` : null}
   >

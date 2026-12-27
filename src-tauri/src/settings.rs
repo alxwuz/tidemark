@@ -58,7 +58,6 @@ pub struct Settings {
     pub shortcuts_on: bool,
     pub shortcut_toggle: String,
     pub shortcut_skip: String,
-    pub shortcut_mini: String,
 
     pub focus_bg: String,
     pub break_bg: Option<String>,
@@ -104,7 +103,6 @@ impl Default for Settings {
             shortcuts_on: true,
             shortcut_toggle: "CmdOrCtrl+Alt+Space".into(),
             shortcut_skip: "CmdOrCtrl+Alt+S".into(),
-            shortcut_mini: "CmdOrCtrl+Alt+M".into(),
             focus_bg: "scene:ocean".into(),
             break_bg: None,
             tuning: HashMap::new(),
