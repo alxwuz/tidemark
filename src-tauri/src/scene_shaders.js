@@ -160,7 +160,7 @@ vec4 ApplyComposite(vec4 was, vec4 now) {
 }
 `;
 
-  const helpers = ['rotateVec2', ...[...COMMON.matchAll(/^(?:float|vec[234]|mat3) (\w+)\(/gm)].map((m) => m[1])];
+  const helpers = [...COMMON.matchAll(/^(?:float|vec[234]|mat3|#define) (\w+)\(/gm)].map((m) => m[1]);
 
   const annotated = (line) => {
     const m = /\/\/\s*(\{.*\})\s*$/.exec(line);
@@ -307,7 +307,10 @@ vec4 ApplyComposite(vec4 was, vec4 now) {
     f = f.replace(VARYING, (_, type, name, size) => {
       const from = outs.find((o) => o.name === name);
       const sent = from?.type ?? type;
-      copies.push(`${name} = ${name}_in${sent === type || size ? '' : swizzle[type]};`);
+      const wide = { float: 1, vec2: 2, vec3: 3, vec4: 4 };
+      const short = wide[type] - wide[sent];
+      const value = sent === type || size ? `${name}_in` : short > 0 ? `${type}(${name}_in${', 0.0'.repeat(short)})` : `${name}_in${swizzle[type]}`;
+      copies.push(`${name} = ${value};`);
       return `in ${sent} ${name}_in${size ?? ''};\n${type} ${name}${size ?? ''};`;
     });
     v = v.replace(/\bout\s+(\w+)\s+(\w+)(\[[^\]]*\])?;/g, 'out $1 $2_in$3;');

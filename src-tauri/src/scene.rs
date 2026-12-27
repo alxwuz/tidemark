@@ -83,6 +83,10 @@ impl Files {
         own.or_else(|| std::fs::read(crate::wallpaper_engine::inside(self.assets.as_deref()?, name)?).ok())
     }
 
+    fn text(&self, name: &str) -> Option<String> {
+        String::from_utf8(self.get(name)?).ok()
+    }
+
     fn json(&self, name: &str) -> Option<Value> {
         serde_json::from_slice(&self.get(name)?).ok()
     }
@@ -275,7 +279,7 @@ fn passes(files: &Files, textures: &mut Textures, file: &str, chosen: &Value, sh
         let mine = &chosen["passes"][i];
         let shader = own["shader"].as_str()?;
         if !shaders.contains_key(shader) {
-            let part = |ext: &str| String::from_utf8(files.get(&format!("shaders/{shader}.{ext}"))?).ok();
+            let part = |ext: &str| Some(with_includes(files, &files.text(&format!("shaders/{shader}.{ext}"))?, 0));
             shaders.insert(shader.into(), json!({ "vert": part("vert")?, "frag": part("frag")? }));
         }
         let merge = |key: &str| {
@@ -298,6 +302,17 @@ fn passes(files: &Files, textures: &mut Textures, file: &str, chosen: &Value, sh
         }));
     }
     Some(list)
+}
+
+/// Puts in the pieces an effect shares between its own files. The ones that
+/// come with Wallpaper Engine itself stay, and the player has its own.
+fn with_includes(files: &Files, source: &str, depth: u32) -> String {
+    let line = |line: &str| {
+        let name = line.trim().strip_prefix("#include")?.trim().trim_matches('"');
+        let own = depth < 4 && name.contains('/');
+        own.then(|| files.text(&format!("shaders/{name}"))).flatten().map(|s| with_includes(files, &s, depth + 1))
+    };
+    source.lines().map(|l| line(l).unwrap_or_else(|| l.to_owned())).collect::<Vec<_>>().join("\n")
 }
 
 /// Copies a particle system and the ones it sets off.
@@ -626,6 +641,19 @@ mod tests {
         std::fs::write(chosen.join("materials/particle/petal.tex"), "chosen").unwrap();
         let files = Files::open(&wallpaper, "scene.json", Some(chosen)).unwrap();
         assert_eq!(files.get("materials/particle/petal.tex").unwrap(), b"chosen");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn shared_effect_pieces_are_put_in_place() {
+        let root = std::env::temp_dir().join(format!("tidemark-include-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("shaders/effects")).unwrap();
+        std::fs::write(root.join("shaders/effects/part.h"), "float part;").unwrap();
+        // One that includes itself must not go on for ever.
+        std::fs::write(root.join("shaders/effects/loop.h"), "#include \"effects/loop.h\"").unwrap();
+        let files = Files::open(&root, "scene.json", None).unwrap();
+        let out = with_includes(&files, "#include \"common.h\"\n#include \"effects/part.h\"\n#include \"effects/loop.h\"\nx", 0);
+        assert!(out.starts_with("#include \"common.h\"\nfloat part;\n") && out.ends_with("\nx"));
         std::fs::remove_dir_all(&root).unwrap();
     }
 
