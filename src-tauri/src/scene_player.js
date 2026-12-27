@@ -503,10 +503,11 @@
 
   // ---- loop ----
 
+  let quality = 1;
   function fit() {
     const cover = Math.max(innerWidth / SCENE.width, innerHeight / SCENE.height) * Math.min(devicePixelRatio, 2);
     const most = Math.sqrt(2.1e6 / (SCENE.width * SCENE.height));
-    const k = Math.min(cover, most, 1);
+    const k = Math.min(cover, most, 1) * quality;
     const [w, h] = [Math.max(16, Math.round(SCENE.width * k)), Math.max(16, Math.round(SCENE.height * k))];
     if (canvas.width === w && canvas.height === h) return;
     canvas.width = w;
@@ -514,18 +515,28 @@
     for (const pool of Object.values(pools)) for (const t of pool.splice(0)) { gl.deleteFramebuffer(t.buffer); gl.deleteTexture(t.texture); }
   }
 
-  let last = 0;
+  let last = 0, slow = 0;
   function loop(t) {
     requestAnimationFrame(loop);
     time += Math.min(0.1, Math.max(0, (t - last) / 1000));
+    // On a weak graphics chip, trade sharpness for a steady picture.
+    slow = ready && t - last > 50 ? slow + 1 : Math.max(0, slow - 0.5);
+    if (slow > 12 && quality > 0.55) {
+      quality *= 0.7;
+      slow = 0;
+      fit();
+    }
     last = t;
     render();
+    // Waits for the graphics chip, so the time above is the real one.
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, probe);
     // Appear in one piece, not picture by picture.
     if (!ready && (!loading || t > 8000)) {
       ready = true;
       canvas.style.opacity = 1;
     }
   }
+  const probe = new Uint8Array(4);
   let ready = false;
   addEventListener('resize', fit);
   // The GPU can drop everything, for example after sleep.

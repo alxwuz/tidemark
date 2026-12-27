@@ -15,6 +15,8 @@
       due.delete(id);
       try { fn(now); } catch (e) { console.error(e); }
     }
+    // The next frame is sent only after this, so slow ones cannot pile up.
+    parent.postMessage({ from: 'tidemark-wallpaper' }, '*');
   };
 
   // Backgrounds are silent.

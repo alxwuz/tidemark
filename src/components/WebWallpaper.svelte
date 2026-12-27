@@ -19,6 +19,12 @@
   const tell = () => send({ paused, fps: store.settings.fps_cap || 60 });
   $effect(tell);
 
+  // Set while a frame is being drawn. Old enough means the page was reloaded.
+  let sentAt = 0;
+  function onmessage(e: MessageEvent) {
+    if (e.source === frame?.contentWindow && e.data?.from === 'tidemark-wallpaper') sentAt = 0;
+  }
+
   // The wallpaper draws only when told to, see wallpaper_bridge.js.
   $effect(() => {
     if (paused) return;
@@ -26,7 +32,9 @@
     let id = 0;
     const loop = (now: number) => {
       id = requestAnimationFrame(loop);
-      if (pacer.due(now, store.settings.fps_cap)) send({ frame: true });
+      if ((sentAt && now - sentAt < 2000) || !pacer.due(now, store.settings.fps_cap)) return;
+      sentAt = now;
+      send({ frame: true });
     };
     id = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(id);
@@ -37,6 +45,8 @@
     setTimeout(() => (settled = true), 2000);
   }
 </script>
+
+<svelte:window {onmessage} />
 
 <!-- Sandboxed: a downloaded wallpaper can draw, but not reach the app or its files. -->
 <iframe bind:this={frame} src="{store.server.web}/{bg.id}/{page}" title="" sandbox="allow-scripts" tabindex="-1" onload={loaded}></iframe>
