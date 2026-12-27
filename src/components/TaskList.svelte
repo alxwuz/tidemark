@@ -85,7 +85,7 @@
     left: clamp(24px, 4.5vw, 80px);
     width: min(320px, 38vw);
     transition: translate var(--smooth) var(--ease);
-    text-shadow: 0 0 3px rgb(4 18 22 / 0.75), 0 1px 10px rgb(4 18 22 / 0.7);
+    text-shadow: var(--outline);
   }
 
   section.low {

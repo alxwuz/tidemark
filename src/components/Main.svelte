@@ -51,6 +51,11 @@
     --size: min(17vw, 36vh);
   }
 
+  .phase,
+  .task {
+    text-shadow: var(--outline);
+  }
+
   .phase {
     display: flex;
     align-items: center;
