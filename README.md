@@ -45,7 +45,7 @@ Wallpapers that have settings show an **Options** button once you pick them. Tha
 
 Sound from wallpapers is off until you turn it on in **Backgrounds**. Scenes added with Tidemark 0.1.0 still work, but add them again to get particles, text and sound.
 
-If you can't get to a wallpaper's folder, [Workshop Relay](https://workshop.insane.software/) is an unofficial site that downloads workshop items. Add the zip with **Backgrounds**, **Zip file**.
+If you can't get to a wallpaper's folder, [Workshop Relay](https://workshop.insane.software/) is an unofficial site that downloads workshop items. Add the zip with **Backgrounds**, **Zip file**. The password is **cs.rin.ru**.
 
 > **Before you use it:** the site isn't connected to Tidemark, Steam or Wallpaper Engine, and it needs a password that it doesn't explain how to get. It also has a form for sharing a Steam account. Don't enter your Steam login, password or Steam Guard code there. Wallpaper Engine is a paid app, so please own it if you use its wallpapers.
 
