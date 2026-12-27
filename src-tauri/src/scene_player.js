@@ -631,11 +631,128 @@
   const System = makeParticles(SCENE.particles ?? {}, { nums: (v, n, f) => nums(read(v, f), n, f), number, WEMath });
   const systems = new Map();
   const dots = {};
-  /** Stand-ins for the common pictures that stay inside Wallpaper Engine itself. */
-  function dot(name) {
-    const kind = /star/.test(name) ? 'star' : /shaft|beam|ray/.test(name) ? 'shaft' : /drop|rain|streak/.test(name) ? 'drop' : /smoke|fog|cloud|mist/.test(name) ? 'puff' : 'halo';
+  // Stand-ins for pictures that stay inside Wallpaper Engine itself, by what they are called.
+  const KINDS = [
+    // The shared "Leaves" preset is really small red petals.
+    ['redpetal', /nature\/leaves/i],
+    ['petal', /petal|blossom|sakura|cherry|flower|rose|樱|櫻|桜|花/i],
+    ['leaf', /leaf|leaves|maple|叶|葉/i],
+    ['flake', /flake|snow_?\d|snowfall_detail/i],
+    ['heart', /heart|love|心/i],
+    ['bubble', /bubble|泡/i],
+    ['feather', /feather|羽/i],
+    ['star', /star|twinkle|星/i],
+    ['shaft', /shaft|beam|ray/i],
+    ['drop', /drop|rain|streak|雨/i],
+    ['puff', /smoke|fog|cloud|mist|steam|雾|霧|烟/i],
+    ['halo', /halo|glow|dot|dust|mote|snow|spark|firefl|雪/i],
+  ];
+  function kindOf(def, name) {
+    // Its own picture says it best. After that, what the maker called the system.
+    for (const label of [def.picture, def.material, name]) {
+      const found = label && KINDS.find(([, words]) => words.test(String(label).split('/').slice(-2).join('/')));
+      if (found) return found[0];
+    }
+    return 'halo';
+  }
+  const shapes = {
+    redpetal(g) {
+      const f = g.createLinearGradient(-20, -50, 24, 50);
+      f.addColorStop(0, '#ff8f80'); f.addColorStop(0.5, '#e2504f'); f.addColorStop(1, '#a92a38');
+      g.fillStyle = f;
+      g.beginPath();
+      g.moveTo(-6, 54);
+      g.bezierCurveTo(-46, 22, -36, -36, 8, -54);
+      g.bezierCurveTo(40, -22, 38, 28, -6, 54);
+      g.fill();
+    },
+    petal(g) {
+      const f = g.createLinearGradient(0, -52, 0, 54);
+      f.addColorStop(0, '#fff3f6'); f.addColorStop(0.55, '#ffc4d6'); f.addColorStop(1, '#f48fb1');
+      g.fillStyle = f;
+      g.beginPath();
+      g.moveTo(0, 54);
+      g.bezierCurveTo(-44, 24, -42, -34, -13, -52);
+      g.quadraticCurveTo(-4, -48, 0, -36);
+      g.quadraticCurveTo(4, -48, 13, -52);
+      g.bezierCurveTo(42, -34, 44, 24, 0, 54);
+      g.fill();
+    },
+    leaf(g) {
+      const f = g.createLinearGradient(-30, -40, 30, 40);
+      f.addColorStop(0, '#e9a13b'); f.addColorStop(1, '#b4481e');
+      g.fillStyle = f;
+      g.beginPath();
+      g.moveTo(0, -56);
+      g.bezierCurveTo(38, -26, 36, 22, 0, 46);
+      g.bezierCurveTo(-36, 22, -38, -26, 0, -56);
+      g.fill();
+      g.strokeStyle = 'rgb(90 35 15 / 0.7)';
+      g.lineWidth = 2.5;
+      g.beginPath();
+      g.moveTo(0, -46); g.lineTo(0, 60);
+      for (const y of [-20, 2, 22]) { g.moveTo(0, y + 8); g.lineTo(18, y - 8); g.moveTo(0, y + 8); g.lineTo(-18, y - 8); }
+      g.stroke();
+    },
+    flake(g) {
+      g.strokeStyle = '#fff';
+      g.lineWidth = 5;
+      g.lineCap = 'round';
+      for (let i = 0; i < 6; i++) {
+        g.beginPath();
+        g.moveTo(0, 0); g.lineTo(0, -52);
+        g.moveTo(0, -30); g.lineTo(12, -43); g.moveTo(0, -30); g.lineTo(-12, -43);
+        g.stroke();
+        g.rotate(Math.PI / 3);
+      }
+    },
+    heart(g) {
+      g.fillStyle = '#ff6f91';
+      g.beginPath();
+      g.moveTo(0, 48);
+      g.bezierCurveTo(-78, -4, -40, -62, 0, -26);
+      g.bezierCurveTo(40, -62, 78, -4, 0, 48);
+      g.fill();
+    },
+    bubble(g) {
+      const f = g.createRadialGradient(0, 0, 30, 0, 0, 56);
+      f.addColorStop(0, 'rgb(255 255 255 / 0.05)'); f.addColorStop(0.85, 'rgb(255 255 255 / 0.5)'); f.addColorStop(1, 'rgb(255 255 255 / 0)');
+      g.fillStyle = f;
+      g.beginPath(); g.arc(0, 0, 56, 0, 7); g.fill();
+      g.fillStyle = 'rgb(255 255 255 / 0.85)';
+      g.beginPath(); g.ellipse(-20, -24, 11, 6, -0.7, 0, 7); g.fill();
+    },
+    feather(g) {
+      g.fillStyle = 'rgb(255 255 255 / 0.92)';
+      g.beginPath();
+      g.moveTo(0, -58);
+      g.bezierCurveTo(26, -30, 20, 20, 2, 40);
+      g.bezierCurveTo(-20, 20, -22, -26, 0, -58);
+      g.fill();
+      g.strokeStyle = 'rgb(180 190 200 / 0.9)';
+      g.lineWidth = 2;
+      g.beginPath(); g.moveTo(0, -52); g.quadraticCurveTo(4, 0, 0, 60); g.stroke();
+    },
+  };
+  function dot(def) {
+    if (!def.kind) {
+      const name = Object.keys(SCENE.particles).find((n) => SCENE.particles[n] === def);
+      Object.defineProperty(def, 'kind', { value: kindOf(def, name) });
+      // The real ones are little films of something turning over. One picture has to be turned instead.
+      if (/petal|leaf|feather/.test(def.kind)) def.tumble = def.sequencemultiplier ?? 1;
+    }
+    const { kind } = def;
     if (!dots[kind]) {
-      const n = 128, px = new Uint8Array(n * n * 4);
+      const n = 128;
+      if (shapes[kind]) {
+        const c = document.createElement('canvas');
+        c.width = c.height = n;
+        const g = c.getContext('2d');
+        g.translate(n / 2, n / 2);
+        shapes[kind](g);
+        return (dots[kind] = texture(n, n, c, false));
+      }
+      const px = new Uint8Array(n * n * 4);
       for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
         const u = (x + 0.5) / n * 2 - 1, v = (y + 0.5) / n * 2 - 1, d = Math.hypot(u, v);
         let a = Math.max(0, 1 - d) ** 2.4;
@@ -654,7 +771,7 @@
   function drawSprites(system, layer, out) {
     const def = system.def;
     const info = SCENE.textures[def.texture];
-    const t = def.texture ? picture(def.texture) : dot(def.picture ?? '');
+    const t = def.texture ? picture(def.texture) : dot(def);
     if (!t || !system.list.length) return;
     if (!sprites) {
       const p = gl.createProgram();

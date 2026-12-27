@@ -29,7 +29,24 @@ pub fn with_player(html: &str) -> Option<String> {
 
 type Res<T> = Result<T, String>;
 
-enum Files {
+/// A wallpaper's files, then Wallpaper Engine's own if they are on this computer.
+struct Files {
+    own: Own,
+    assets: Option<PathBuf>,
+}
+
+/// Where Wallpaper Engine keeps the pictures and effects that wallpapers share:
+/// in Steam next to the workshop, or copied beside the wallpaper by hand.
+fn find_assets(folder: &Path) -> Option<PathBuf> {
+    let folder = folder.canonicalize().ok()?;
+    folder
+        .ancestors()
+        .take(6)
+        .flat_map(|up| [up.join("assets"), up.join("common/wallpaper_engine/assets")])
+        .find(|a| a.join("materials").is_dir())
+}
+
+enum Own {
     Package { data: Vec<u8>, index: HashMap<String, (usize, usize)> },
     /// A project that was never packed, as in Wallpaper Engine's "myprojects".
     Folder(PathBuf),
@@ -38,24 +55,25 @@ enum Files {
 impl Files {
     fn open(folder: &Path, scene: &str) -> Res<Files> {
         let packed = Path::new(scene).with_extension("pkg");
-        match crate::wallpaper_engine::inside(folder, &packed.to_string_lossy()) {
+        let own: Res<Own> = match crate::wallpaper_engine::inside(folder, &packed.to_string_lossy()) {
             Some(path) => {
                 let data = std::fs::read(path).map_err(|e| e.to_string())?;
                 let index = read_index(&data).ok_or("The scene file is damaged.")?;
-                Ok(Files::Package { data, index })
+                Ok(Own::Package { data, index })
             }
-            None => Ok(Files::Folder(folder.to_owned())),
-        }
+            None => Ok(Own::Folder(folder.to_owned())),
+        };
+        Ok(Files { own: own?, assets: find_assets(folder) })
     }
 
     fn get(&self, name: &str) -> Option<Vec<u8>> {
-        match self {
-            Files::Package { data, index } => {
-                let (start, len) = *index.get(name)?;
-                Some(data.get(start..start.checked_add(len)?)?.to_vec())
+        let own = match &self.own {
+            Own::Package { data, index } => {
+                index.get(name).and_then(|(start, len)| Some(data.get(*start..start.checked_add(*len)?)?.to_vec()))
             }
-            Files::Folder(folder) => std::fs::read(crate::wallpaper_engine::inside(folder, name)?).ok(),
-        }
+            Own::Folder(folder) => crate::wallpaper_engine::inside(folder, name).and_then(|p| std::fs::read(p).ok()),
+        };
+        own.or_else(|| std::fs::read(crate::wallpaper_engine::inside(self.assets.as_deref()?, name)?).ok())
     }
 
     fn json(&self, name: &str) -> Option<Value> {
@@ -439,6 +457,15 @@ fn decode(tex: &[u8]) -> Option<Picture> {
 
     let rgba = match format {
         0 => data,
+        1 => data.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        2 => data
+            .chunks_exact(2)
+            .flat_map(|p| {
+                let [r, g, b] = rgb565(u16::from_le_bytes([p[0], p[1]])).map(|v| v as u8);
+                [r, g, b, 255]
+            })
+            .collect(),
+        12 => bc7(&data, w, h)?,
         4 => blocks(&data, w, h, Block::Dxt5)?,
         6 => blocks(&data, w, h, Block::Dxt3)?,
         7 => blocks(&data, w, h, Block::Dxt1)?,
@@ -470,6 +497,31 @@ enum Block {
     Dxt5,
 }
 
+fn rgb565(c: u16) -> [i32; 3] {
+    let (r, g, b) = (c >> 11, c >> 5 & 63, c & 31);
+    [(r << 3 | r >> 2).into(), (g << 2 | g >> 4).into(), (b << 3 | b >> 2).into()]
+}
+
+/// The newer block compression, used by some recent wallpapers.
+fn bc7(data: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
+    let across = w.div_ceil(4);
+    if data.len() < across * h.div_ceil(4) * 16 {
+        return None;
+    }
+    let mut out = vec![0; w * h * 4];
+    let mut block = [0u8; 64];
+    for (n, part) in data.chunks_exact(16).take(across * h.div_ceil(4)).enumerate() {
+        bcdec_rs::bc7(part, &mut block, 16);
+        let (x, y) = (n % across * 4, n / across * 4);
+        let wide = (w - x).min(4) * 4;
+        for row in 0..(h - y).min(4) {
+            let at = ((y + row) * w + x) * 4;
+            out[at..at + wide].copy_from_slice(&block[row * 16..row * 16 + wide]);
+        }
+    }
+    Some(out)
+}
+
 /// Unpacks S3 texture compression, which stores pixels in 4 by 4 blocks.
 fn blocks(data: &[u8], w: usize, h: usize, kind: Block) -> Option<Vec<u8>> {
     let size = if kind == Block::Dxt1 { 8 } else { 16 };
@@ -482,11 +534,7 @@ fn blocks(data: &[u8], w: usize, h: usize, kind: Block) -> Option<Vec<u8>> {
         let (bx, by) = (n % across * 4, n / across * 4);
         let color = &block[size - 8..];
         let (c0, c1) = (u16::from_le_bytes([color[0], color[1]]), u16::from_le_bytes([color[2], color[3]]));
-        let rgb = |c: u16| {
-            let (r, g, b) = (c >> 11, c >> 5 & 63, c & 31);
-            [(r << 3 | r >> 2) as i32, (g << 2 | g >> 4) as i32, (b << 3 | b >> 2) as i32]
-        };
-        let (a, b) = (rgb(c0), rgb(c1));
+        let (a, b) = (rgb565(c0), rgb565(c1));
         let mix = |x: i32, y: i32, d: i32| std::array::from_fn::<i32, 3, _>(|i| (a[i] * x + b[i] * y) / d);
         let four = kind != Block::Dxt1 || c0 > c1;
         let palette = if four { [a, b, mix(2, 1, 3), mix(1, 2, 3)] } else { [a, b, mix(1, 1, 2), [0; 3]] };
@@ -541,6 +589,32 @@ mod tests {
         assert!(new.contains("{\"a\":\"x;y\"};\n"));
         assert!(!new.contains("old()") && new.contains("makeParticles") && new.ends_with("</html>"));
         assert!(with_player("<html>another wallpaper</html>").is_none());
+    }
+
+    #[test]
+    fn unpacks_bc7_at_odd_sizes() {
+        // Mode 5 with both ends at full red and full alpha, so every pixel is red.
+        let bits = (1u128 << 5) | (0x7f << 8) | (0x7f << 15) | (0xff << 50) | (0xff << 58);
+        let out = bc7(&bits.to_le_bytes().repeat(4), 6, 5).unwrap();
+        assert_eq!(out.len(), 6 * 5 * 4);
+        assert!(out.chunks_exact(4).all(|p| p == [255, 0, 0, 255]), "{:?}", &out[..4]);
+        assert!(bc7(&[0; 16], 8, 8).is_none());
+    }
+
+    #[test]
+    fn built_in_pictures_come_from_a_nearby_assets_folder() {
+        let root = std::env::temp_dir().join(format!("tidemark-assets-{}", std::process::id()));
+        let wallpaper = root.join("steamapps/workshop/content/431960/7");
+        let assets = root.join("steamapps/common/wallpaper_engine/assets/materials/particle");
+        std::fs::create_dir_all(&wallpaper).unwrap();
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::write(assets.join("petal.tex"), "real").unwrap();
+        std::fs::write(wallpaper.join("scene.json"), "{}").unwrap();
+        let files = Files::open(&wallpaper, "scene.json").unwrap();
+        assert_eq!(files.get("materials/particle/petal.tex").unwrap(), b"real");
+        assert_eq!(files.get("scene.json").unwrap(), b"{}");
+        assert!(files.get("materials/particle/none.tex").is_none());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

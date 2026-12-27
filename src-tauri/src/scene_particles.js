@@ -40,7 +40,7 @@ const makeParticles = (defs, { nums, number, WEMath }) => {
     spawn(e, at) {
       if (this.list.length >= this.most) return;
       const c = this.changes;
-      const p = { t: 0, life: 1, x: 0, y: 0, vx: 0, vy: 0, size: 20, alpha: 1, r: 1, g: 1, b: 1, turn: 0, spin: 0, k: Math.random(), owed: [] };
+      const p = { t: 0, life: 1, x: 0, y: 0, vx: 0, vy: 0, size: 20, alpha: 1, r: 1, g: 1, b: 1, turn: 0, spin: 0, tiltX: 0, tiltY: 0, tipX: 0, tipY: 0, k: Math.random(), owed: [] };
       const origin = vec(e.origin, [0, 0, 0]), way = vec(e.directions, [1, 1, 0]);
       let dir;
       if (e.name === 'boxrandom') {
@@ -62,6 +62,11 @@ const makeParticles = (defs, { nums, number, WEMath }) => {
       const speed = between(e.speedmin ?? 0, e.speedmax ?? 0);
       p.vx = (dir[0] / long) * way[0] * speed;
       p.vy = (dir[1] / long) * way[1] * speed;
+      // Systems with depth: those further back look smaller.
+      if (this.def.flags & 4) {
+        const far = Math.max(...nums(e.distancemax, 3, [256, 256, 256]).map(Number));
+        p.near = 1000 / (1000 + far * (1 + (Math.random() * 2 - 1) * Math.min(1, Math.abs(way[2]) || 0)));
+      }
       p.x += origin[0] + at[0];
       p.y += origin[1] + at[1];
 
@@ -81,8 +86,8 @@ const makeParticles = (defs, { nums, number, WEMath }) => {
         } else if (i.name === 'colorrandom') {
           const a = vec(i.min, [0, 0, 0]), b = vec(i.max, [255, 255, 255]);
           [p.r, p.g, p.b] = [0, 1, 2].map((n) => one(a[n], b[n]) / 255);
-        } else if (i.name === 'rotationrandom') p.turn = between(vec(i.min, [0, 0, 0])[2], vec(i.max, [0, 0, Math.PI * 2])[2]);
-        else if (i.name === 'angularvelocityrandom') p.spin = between(vec(i.min, [0, 0, -5])[2], vec(i.max, [0, 0, 5])[2]);
+        } else if (i.name === 'rotationrandom') [p.tiltX, p.tiltY, p.turn] = between3(vec(i.min, [0, 0, 0]), vec(i.max, [0, 0, Math.PI * 2]));
+        else if (i.name === 'angularvelocityrandom') [p.tipX, p.tipY, p.spin] = between3(vec(i.min, [0, 0, -5]), vec(i.max, [0, 0, 5]));
         else if (i.name === 'positionoffsetrandom') { p.x += (Math.random() * 2 - 1) * (i.distance ?? 0); p.y += (Math.random() * 2 - 1) * (i.distance ?? 0); }
       }
       p.life = Math.max(0.02, p.life * number(c.lifetime, 1));
@@ -146,6 +151,8 @@ const makeParticles = (defs, { nums, number, WEMath }) => {
         p.y += p.vy * dt;
         for (const m of angularmovement ?? []) p.spin += vec(m.force, [0, 0, 0])[2] * dt - p.spin * Math.min(1, (m.drag ?? 0) * dt);
         p.turn += p.spin * dt;
+        p.tiltX += p.tipX * dt;
+        p.tiltY += p.tipY * dt;
         for (const [n, c] of this.children.entries()) if (c.when === 'eventfollow') c.system.emit(dt, [p.x, p.y], (p.owed[n] ??= []), p.t - dt || 1e-6);
         alive.push(p);
       }
@@ -181,7 +188,9 @@ const makeParticles = (defs, { nums, number, WEMath }) => {
           const far = WEMath.mix(m.scalemin ?? 0, m.scalemax ?? 1, p.k), mask = vec(m.mask, [1, 1, 0]);
           x += wave(m, p, 3) * far * mask[0]; y += wave(m, p, 4) * far * mask[1];
         }
-        let wide = size, tall = size, turn = p.turn;
+        size *= p.near ?? 1;
+        // Leaning away from the viewer makes it look narrower, as a falling petal does.
+        let wide = size * Math.max(0.08, Math.abs(Math.cos(p.tiltY))), tall = size * Math.max(0.08, Math.abs(Math.cos(p.tiltX + (this.def.tumble ? (part * this.def.tumble + p.k) * Math.PI * 2 : 0)))), turn = p.turn;
         if (this.trail) {
           const v = Math.hypot(p.vx, p.vy);
           tall = Math.max(size, Math.min(v * (this.trail.length ?? 0.05), (this.trail.maxlength ?? 10) * size));
