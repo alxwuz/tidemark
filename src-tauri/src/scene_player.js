@@ -4,7 +4,7 @@
 // picture and buffer keeps its first row at v = 0, and only the last step flips.
 (() => {
   const canvas = document.querySelector('canvas');
-  const gl = canvas.getContext('webgl', { alpha: false, antialias: false, depth: false, powerPreference: 'low-power' });
+  const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, powerPreference: 'low-power' });
   if (!gl) return;
 
   // ---- values: plain, bound to a setting, animated or scripted ----
@@ -25,6 +25,7 @@
     deg2rad: Math.PI / 180, rad2deg: 180 / Math.PI,
   };
   let time = 0;
+  const input = { cursorWorldPosition: { x: 0, y: 0, z: 0 }, cursorScreenPosition: { x: 0, y: 0 }, cursorLeftDown: false };
   const engine = {
     get timeOfDay() { const d = new Date(); return (d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds()) / 86400; },
     get runtime() { return time; },
@@ -32,7 +33,39 @@
     isDesktopDevice: () => true, isMobileDevice: () => false, isWallpaper: () => true, isScreensaver: () => false, isRunningInEditor: () => false,
     registerAudioBuffers: (n) => ({ left: Array(n).fill(0), right: Array(n).fill(0), average: Array(n).fill(0) }),
   };
-  class Vec { constructor(x = 0, y = 0, z = 0) { if (typeof x === 'string') [x, y, z] = nums(x, 3, [0, 0, 0]); this.x = x; this.y = y; this.z = z; } copy() { return new Vec(this.x, this.y, this.z); } }
+  class Vec {
+    constructor(x = 0, y = 0, z = 0) { if (typeof x === 'string') [x, y, z] = nums(x, 3, [0, 0, 0]); this.x = x; this.y = y; this.z = z; }
+    copy() { return new Vec(this.x, this.y, this.z); }
+    #with(o, f) { const v = typeof o === 'number' ? { x: o, y: o, z: o } : o; return new Vec(f(this.x, v.x), f(this.y, v.y), f(this.z, v.z ?? 0)); }
+    add(o) { return this.#with(o, (a, b) => a + b); }
+    subtract(o) { return this.#with(o, (a, b) => a - b); }
+    multiply(o) { return this.#with(o, (a, b) => a * b); }
+    divide(o) { return this.#with(o, (a, b) => a / b); }
+    mix(o, t) { return this.#with(o, (a, b) => a + (b - a) * t); }
+    length() { return Math.hypot(this.x, this.y, this.z); }
+    normalize() { return this.divide(this.length() || 1); }
+    toString() { return `${this.x} ${this.y} ${this.z}`; }
+  }
+
+  /** What scripts see of a layer. Setting something replaces the layer's own value. */
+  const handles = new Map();
+  function handle(layer) {
+    if (!layer) return null;
+    if (!handles.has(layer)) {
+      const h = { name: layer.name ?? '', getParent: () => handle(byId.get(layer.parent)), play() {}, pause() {}, stop() {} };
+      for (const key of ['origin', 'scale', 'angles']) {
+        Object.defineProperty(h, key, { get: () => new Vec(...vector(layer[key], 3, key === 'scale' ? [1, 1, 1] : [0, 0, 0])), set: (v) => { layer[key] = String(v); } });
+      }
+      for (const [key, fallback] of [['visible', true], ['alpha', 1], ['text', ''], ['color', '1 1 1']]) {
+        Object.defineProperty(h, key, { get: () => read(layer[key], fallback), set: (v) => { layer[key] = v; } });
+      }
+      handles.set(layer, h);
+    }
+    return handles.get(layer);
+  }
+  const scene = { getLayer: (name) => handle(SCENE.layers.find((l) => l.name === name || l.id === name)), enumerateLayers: () => SCENE.layers.map(handle) };
+  const sharedState = {};
+  let owner = null;
 
   /** Settings a script declares for itself, with the scene's own choices on top. */
   const scriptSettings = (chosen = {}) => () => {
@@ -56,9 +89,11 @@
       scripts.set(source, s);
       try {
         const code = source.script.replace(/^\s*import\s.*$/gm, '').replace(/\bexport\s+(default\s+)?/g, '');
-        s.update = new Function('engine', 'WEMath', 'createScriptProperties', 'Vec2', 'Vec3', 'shared', 'thisLayer', 'thisScene', 'input',
-          `${code}\n;return typeof update === 'function' ? update : null;`,
-        )(engine, WEMath, scriptSettings(source.scriptproperties), Vec, Vec, {}, {}, {}, { cursorWorldPosition: new Vec() });
+        const made = new Function('engine', 'WEMath', 'createScriptProperties', 'Vec2', 'Vec3', 'shared', 'thisLayer', 'thisScene', 'thisObject', 'input', 'console',
+          `${code}\n;return { update: typeof update === 'function' ? update : null, init: typeof init === 'function' ? init : null };`,
+        )(engine, WEMath, scriptSettings(source.scriptproperties), Vec, Vec, sharedState, handle(owner) ?? {}, scene, handle(owner) ?? {}, input, { log() {}, error() {} });
+        s.update = made.update;
+        if (made.init) value = made.init(typeof value === 'string' && value.includes(' ') ? new Vec(value) : value) ?? value;
       } catch { /* The plain value is used instead. */ }
     }
     if (!s.update) return value;
@@ -109,6 +144,8 @@
 
   // ---- WebGL helpers ----
 
+  const wholeScreen = gl.createVertexArray();
+  gl.bindVertexArray(wholeScreen);
   gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
   gl.enableVertexAttribArray(0);
@@ -193,6 +230,15 @@
         vec2 e = step(0.0, q) * step(q, vec2(1.0));
         gl_FragColor = texture2D(t0, clamp(q, 0.0, 1.0)) * vec4(1.0, 1.0, 1.0, e.x * e.y);
       }`,
+    // The part of the picture that lies under a layer, for layers that change what is behind them.
+    under: `uniform vec4 forward; uniform vec2 offset, view;
+      void main() {
+        vec2 q = vec2(uv.x, 1.0 - uv.y) - 0.5;
+        vec2 at = (vec2(dot(forward.xy, q), dot(forward.zw, q)) + offset) / view;
+        gl_FragColor = vec4(texture2D(t0, vec2(at.x, 1.0 - at.y)).rgb, 1.0);
+      }`,
+    // One picture out of a sheet of them.
+    frame: 'uniform vec4 cell; void main() { gl_FragColor = texture2D(t0, cell.xy + uv * cell.zw); }',
     // Puts a layer on the picture so far (t0), at its place in the scene.
     place: `uniform vec4 matrix; uniform vec2 offset, view; uniform vec4 color; uniform int mode;
       void main() {
@@ -250,14 +296,12 @@
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
-  const powerOf2 = (n) => (n & (n - 1)) === 0;
   function texture(w, h, data, repeat) {
     const t = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, t);
     if (data === null || data instanceof Uint8Array) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
     else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, data);
-    const pot = powerOf2(w) && powerOf2(h);
-    const wrap = repeat && pot ? gl.REPEAT : gl.CLAMP_TO_EDGE;
+    const wrap = repeat ? gl.REPEAT : gl.CLAMP_TO_EDGE;
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
@@ -357,8 +401,480 @@
     return state;
   }
 
+  // ---- effects the scene brought with it, see scene_shaders.js ----
+
+  const compile = makeEffectCompiler(gl);
+  const compiled = new Map();
+  const quads = {};
+  function quad(w, h) {
+    const key = `${w}x${h}`;
+    if (!quads[key]) {
+      const v = (quads[key] = gl.createVertexArray());
+      gl.bindVertexArray(v);
+      gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+      const [x, y] = [w / 2, h / 2];
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-x, y, 0, 0, 0, x, y, 0, 1, 0, -x, -y, 0, 0, 1, x, -y, 0, 1, 1]), gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 20, 0);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 20, 12);
+    }
+    gl.bindVertexArray(quads[key]);
+  }
+
+  /** Every program an effect needs, or null if any part of it cannot run. */
+  function programsFor(e) {
+    if (!e.passes) return null;
+    if (!compiled.has(e)) {
+      const list = e.passes.map((q) => {
+        if (q.command) return { command: true };
+        const files = SCENE.shaders?.[q.shader];
+        return files?.vert && files?.frag ? compile({ ...files, name: q.shader }, q.combos ?? {}, (slot) => !!q.textures?.[slot] || !!q.bind?.some((b) => b.index === slot)) : null;
+      });
+      compiled.set(e, list.every(Boolean) ? list : null);
+    }
+    return compiled.get(e);
+  }
+
+  /** Runs one effect. Sizes given to it are the ones it was made for, not ours. */
+  function runEffect(e, programs, start, w, h, size, layer, depth) {
+    const buffers = {};
+    const borrowed = [];
+    for (const f of e.fbos ?? []) {
+      const by = Math.max(1, f.scale ?? 1);
+      buffers[f.name] = borrow(Math.max(2, Math.round(w / by)), Math.max(2, Math.round(h / by)));
+    }
+    let now = start, held = null;
+    const helpers = [];
+    const named = (name) => {
+      if (!name) return null;
+      if (name === 'previous') return now;
+      if (buffers[name]) return buffers[name].texture;
+      const other = /^_rt_imageLayerComposite_(\d+)/.exec(name);
+      if (other) {
+        const from = depth < 3 ? byId.get(Number(other[1])) : null;
+        if (from === layer) return start;
+        const drawn = from && drawLayer(from, depth + 1);
+        if (drawn?.held) helpers.push(drawn.held);
+        return drawn?.texture ?? null;
+      }
+      if (name.startsWith('_rt_')) return behind ?? now;
+      if (name === 'util/white') return white;
+      if (name === 'util/noise' || name === 'util/clouds_256') return plainNoise;
+      return picture(name) ?? (/normal/.test(name) ? normalNoise : null);
+    };
+
+    e.passes.forEach((q, i) => {
+      const out = q.target && buffers[q.target] ? buffers[q.target] : borrow(w, h);
+      if (q.command) {
+        pass('copy', out, [named(q.source ?? 'previous')]);
+      } else {
+        const { p, uniforms, about } = programs[i];
+        const slots = {};
+        for (const n of Object.keys(about.textures)) {
+          const bind = q.bind?.find((b) => b.index === Number(n));
+          slots[n] = (q.textures?.[n] && named(q.textures[n])) || (bind && named(bind.name)) || (n === '0' ? now : named(about.textures[n].fallback)) || white;
+        }
+        gl.useProgram(p);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, out.buffer);
+        gl.viewport(0, 0, out.w, out.h);
+        Object.entries(slots).forEach(([n, t]) => {
+          if (!uniforms[`g_Texture${n}`]) return;
+          gl.activeTexture(gl.TEXTURE0 + Number(n));
+          gl.bindTexture(gl.TEXTURE_2D, t);
+          gl.uniform1i(uniforms[`g_Texture${n}`].at, Number(n));
+        });
+        const [vw, vh] = size;
+        const place = layer.fullscreen ? [vw, 0, 0, vh, vw / 2, vh / 2] : transform(layer);
+
+        for (const [name, u] of Object.entries(uniforms)) {
+          const set = (list) => {
+            if (u.type === gl.FLOAT) u.size > 1 ? gl.uniform1fv(u.at, new Float32Array(u.size)) : gl.uniform1f(u.at, list[0]);
+            else if (u.type === gl.FLOAT_VEC2) gl.uniform2fv(u.at, list.slice(0, 2));
+            else if (u.type === gl.FLOAT_VEC3) gl.uniform3fv(u.at, list.slice(0, 3));
+            else if (u.type === gl.FLOAT_VEC4) gl.uniform4fv(u.at, list.slice(0, 4));
+            else if (u.type === gl.INT || u.type === gl.BOOL) gl.uniform1i(u.at, list[0]);
+            else if (u.type === gl.FLOAT_MAT4) gl.uniformMatrix4fv(u.at, false, list);
+          };
+          const slot = /^g_Texture(\d+)Resolution$/.exec(name);
+          const about2 = about.settings[name];
+          if (/^g_Texture\d+$/.test(name)) continue;
+          if (about2) {
+            const count = { [gl.FLOAT]: 1, [gl.FLOAT_VEC2]: 2, [gl.FLOAT_VEC3]: 3, [gl.FLOAT_VEC4]: 4 }[u.type] ?? 1;
+            const zero = Array(count).fill(0);
+            set(nums(read(q.values?.[about2.name], about2.fallback ?? zero), count, zero));
+          } else if (slot) {
+            const info = SCENE.textures[q.textures?.[slot[1]]];
+            const [a, b] = info && slot[1] !== '0' ? [info.w, info.h] : size;
+            set([a, b, a, b]);
+          } else if (name === 'g_Time') set([time]);
+          else if (name === 'g_ModelViewProjectionMatrix') set([2 / vw, 0, 0, 0, 0, -2 / vh, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+          else if (name === 'g_ModelViewProjectionMatrixInverse') set([vw / 2, 0, 0, 0, 0, -vh / 2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+          else if (/^g_Effect\w*ProjectionMatrix$/.test(name) && !layer.fullscreen) {
+            const [a, b, c, d, x, y] = place, [W, H] = [SCENE.width / 2, SCENE.height / 2];
+            set([a / W, -c / H, 0, 0, b / W, -d / H, 0, 0, 0, 0, 1, 0, x / W - 1, 1 - y / H, 0, 1]);
+          } else if (/Matrix/.test(name) && u.type === gl.FLOAT_MAT4) set([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+          else if (/^g_PointerPosition/.test(name)) set([pointer.x, 1 - pointer.y]);
+          else if (name === 'g_ParallaxPosition') set([0.5, 0.5]);
+          else if (name === 'g_TextureReductionScale' || name === 'g_Alpha' || name === 'g_UserAlpha' || name === 'g_Brightness') set([1]);
+          else if (name === 'g_Color4') set([1, 1, 1, 1]);
+          else if (name === 'g_Color') set([1, 1, 1]);
+          else if (name === 'g_TexelSize') set([1 / vw, 1 / vh]);
+          else if (name === 'g_TexelSizeHalf') set([0.5 / vw, 0.5 / vh]);
+          else if (name === 'g_Screen') set([SCENE.width, SCENE.height, SCENE.width / SCENE.height]);
+          else if (name === 'g_Daytime') set([engine.timeOfDay]);
+          else if (name === 'g_Frametime') set([engine.frametime]);
+          else set([0, 0, 0, 0]);
+        }
+        quad(vw, vh);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        gl.bindVertexArray(wholeScreen);
+      }
+      if (!buffers[q.target]) {
+        if (held) borrowed.push(held);
+        held = out;
+        now = out.texture;
+      }
+    });
+    for (const b of [...Object.values(buffers), ...borrowed, ...helpers]) giveBack(b);
+    return { texture: now, held };
+  }
+
+  // ---- mouse: 0..1 from the top left, eased so layers glide ----
+
+  const pointer = { x: 0.5, y: 0.5, toX: 0.5, toY: 0.5, seen: false };
+  const camera = SCENE.camera ?? {};
+  function movePointer(dt) {
+    const ease = 1 - Math.exp(-dt / Math.max(0.02, number(camera.cameraparallaxdelay, 0.1)));
+    pointer.x += (pointer.toX - pointer.x) * ease;
+    pointer.y += (pointer.toY - pointer.y) * ease;
+    input.cursorWorldPosition = new Vec(pointer.x * SCENE.width, (1 - pointer.y) * SCENE.height, 0);
+  }
+  function parallax(layer) {
+    if (!read(camera.cameraparallax, false) || layer.parent) return [0, 0];
+    const [dx, dy] = vector(layer.parallaxDepth, 2, [1, 1]);
+    const k = number(camera.cameraparallaxamount, 0.5) * number(camera.cameraparallaxmouseinfluence, 0.5) * 0.12;
+    return [(0.5 - pointer.x) * SCENE.width * k * dx, (pointer.y - 0.5) * SCENE.height * k * dy];
+  }
+
+  // ---- text ----
+
+  const fonts = {};
+  function font(name) {
+    if (!name) return 'sans-serif';
+    if (name.startsWith('systemfont_')) return `"${name.slice(11).replace(/_/g, ' ')}", ${/consol|mono|courier/i.test(name) ? 'monospace' : 'sans-serif'}`;
+    const file = SCENE.fonts?.[name];
+    if (!file) return 'sans-serif';
+    if (!fonts[name]) {
+      const f = (fonts[name] = { family: `f${Object.keys(fonts).length}`, ready: false });
+      loading++;
+      const face = new FontFace(f.family, `url("${file}")`);
+      face.load().then(() => { document.fonts.add(face); f.ready = true; }).catch(() => {}).finally(() => { loading--; for (const t of texts.values()) t.key = ''; });
+    }
+    return `"${fonts[name].family}", sans-serif`;
+  }
+  const texts = new Map();
+  /** Draws a text layer into a picture, again only when something about it changed. */
+  function words(layer) {
+    let t = texts.get(layer);
+    if (!t) texts.set(layer, (t = { key: null, texture: null, w: 1, h: 1, checked: -1 }));
+    if (time - t.checked < 0.2 && t.key) return t;
+    t.checked = time;
+    const s = layer.words;
+    // eslint-disable-next-line no-control-regex
+    const text = String(read(layer.text ?? s.text, '') ?? '').replace(/[\0-\x08]/g, '').slice(0, 2000);
+    const px = Math.min(400, number(s.pointsize, 32) * 3.55);
+    const color = vector(layer.color, 3, [1, 1, 1]);
+    const key = [text, px, color, font(s.font)].join('|');
+    if (key === t.key) return t;
+    t.key = key;
+    if (!text.trim()) { t.texture = null; return t; }
+    const c = document.createElement('canvas'), g = c.getContext('2d');
+    const style = `${px}px ${font(s.font)}`;
+    g.font = style;
+    const pad = nums(s.padding, 1, [32])[0] + (read(s.dropshadow, false) ? number(s.dropshadowsize, 8) * 2 : 0);
+    const most = read(s.limitwidth, false) ? number(s.maxwidth, 500) * 3.55 : Infinity;
+    const lines = [];
+    for (const line of text.split('\n')) {
+      let sofar = '';
+      for (const piece of most < Infinity ? line.split(/(?<=\s)/) : [line]) {
+        if (sofar && g.measureText(sofar + piece).width > most) { lines.push(sofar); sofar = ''; }
+        sofar += piece;
+      }
+      lines.push(sofar);
+    }
+    const wide = Math.max(...lines.map((l) => g.measureText(l).width));
+    c.width = Math.min(4096, Math.ceil(wide + pad * 2));
+    c.height = Math.min(4096, Math.ceil(lines.length * px * 1.2 + pad * 2));
+    g.font = style;
+    g.textBaseline = 'middle';
+    const align = s.horizontalalign ?? 'center';
+    g.textAlign = align;
+    g.fillStyle = `rgb(${color.map((v) => Math.round(clamp01(v) * 255)).join(' ')})`;
+    if (read(s.dropshadow, false)) {
+      const sc = vector(s.dropshadowcolor, 3, [0, 0, 0]).map((v) => Math.round(v * 255));
+      g.shadowColor = `rgb(${sc.join(' ')} / ${number(s.dropshadowopacity, 1)})`;
+      g.shadowBlur = number(s.dropshadowsize, 8);
+      [g.shadowOffsetX, g.shadowOffsetY] = vector(s.dropshadowoffset, 2, [4, 4]);
+    }
+    const x = align === 'left' ? pad : align === 'right' ? c.width - pad : c.width / 2;
+    lines.forEach((l, i) => g.fillText(l, x, pad + (i + 0.5) * px * 1.2));
+    if (t.texture) gl.deleteTexture(t.texture);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    t.texture = texture(c.width, c.height, c, false);
+    [t.w, t.h] = [c.width, c.height];
+    return t;
+  }
+
+  // ---- particles, see scene_particles.js ----
+
+  const System = makeParticles(SCENE.particles ?? {}, { nums: (v, n, f) => nums(read(v, f), n, f), number, WEMath });
+  const systems = new Map();
+  const dots = {};
+  /** Stand-ins for the common pictures that stay inside Wallpaper Engine itself. */
+  function dot(name) {
+    const kind = /star/.test(name) ? 'star' : /shaft|beam|ray/.test(name) ? 'shaft' : /drop|rain|streak/.test(name) ? 'drop' : /smoke|fog|cloud|mist/.test(name) ? 'puff' : 'halo';
+    if (!dots[kind]) {
+      const n = 128, px = new Uint8Array(n * n * 4);
+      for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+        const u = (x + 0.5) / n * 2 - 1, v = (y + 0.5) / n * 2 - 1, d = Math.hypot(u, v);
+        let a = Math.max(0, 1 - d) ** 2.4;
+        if (kind === 'star') a = Math.max(a * 0.5, Math.max(0, 1 - d) * 0.05 / (0.03 + Math.min(Math.abs(u), Math.abs(v)) * 2.2));
+        if (kind === 'shaft') a = Math.exp(-u * u * 14) * Math.max(0, 1 - v * v) ** 1.5 * 0.7;
+        if (kind === 'drop') a = Math.exp(-u * u * 90) * Math.max(0, 1 - v * v);
+        if (kind === 'puff') a = Math.max(0, 1 - d) ** 1.3 * 0.6;
+        px.set([255, 255, 255, clamp01(a) * 255], (y * n + x) * 4);
+      }
+      dots[kind] = texture(n, n, px, false);
+    }
+    return dots[kind];
+  }
+
+  let sprites = null;
+  function drawSprites(system, layer, out) {
+    const def = system.def;
+    const info = SCENE.textures[def.texture];
+    const t = def.texture ? picture(def.texture) : dot(def.picture ?? '');
+    if (!t || !system.list.length) return;
+    if (!sprites) {
+      const p = gl.createProgram();
+      for (const [type, code] of [
+        [gl.VERTEX_SHADER, 'attribute vec2 a; attribute vec2 b; attribute vec4 c; varying vec2 uv; varying vec4 tint; void main() { uv = b; tint = c; gl_Position = vec4(a, 0.0, 1.0); }'],
+        [gl.FRAGMENT_SHADER, 'precision mediump float; varying vec2 uv; varying vec4 tint; uniform sampler2D t; void main() { vec4 c = texture2D(t, uv) * tint; gl_FragColor = c; }'],
+      ]) {
+        const s = gl.createShader(type);
+        gl.shaderSource(s, code);
+        gl.compileShader(s);
+        gl.attachShader(p, s);
+      }
+      ['a', 'b', 'c'].forEach((n, i) => gl.bindAttribLocation(p, i, n));
+      gl.linkProgram(p);
+      sprites = { p, vao: gl.createVertexArray(), buffer: gl.createBuffer() };
+      gl.bindVertexArray(sprites.vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, sprites.buffer);
+      [[2, 0], [2, 8], [4, 16]].forEach(([n, at], i) => { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, n, gl.FLOAT, false, 32, at); });
+    }
+    const [ma, mb, mc, md, mx, my] = transform(layer), [px, py] = parallax(layer);
+    const cells = info?.frames;
+    const ratio = info ? (cells ? cells[0][3] / cells[0][2] * (info.h / info.w) : info.h / info.w) : 1;
+    const bright = def.bright ?? 1;
+    const data = [];
+    system.each((x, y, w, h, turn, r, g, b, alpha, frame) => {
+      const c = Math.cos(turn), s = Math.sin(turn), [u, v, uw, vh] = cells?.[frame % cells.length] ?? [0, 0, 1, 1];
+      const corner = (cx, cy) => {
+        const lx = x + (cx * w * c - cy * h * ratio * s) / 2, ly = y + (cx * w * s + cy * h * ratio * c) / 2;
+        const sx = ma * lx + mb * ly + mx + px, sy = mc * lx + md * ly + my + py;
+        data.push(sx / SCENE.width * 2 - 1, 1 - sy / SCENE.height * 2, u + uw * (cx + 1) / 2, v + vh * (1 - cy) / 2, r * bright, g * bright, b * bright, alpha);
+      };
+      corner(-1, -1); corner(1, -1); corner(1, 1); corner(-1, -1); corner(1, 1); corner(-1, 1);
+    });
+    if (!data.length) return;
+    gl.useProgram(sprites.p);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, out.buffer);
+    gl.viewport(0, 0, out.w, out.h);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.bindVertexArray(sprites.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, sprites.buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STREAM_DRAW);
+    gl.enable(gl.BLEND);
+    gl.blendFuncSeparate(gl.SRC_ALPHA, def.additive ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
+    gl.drawArrays(gl.TRIANGLES, 0, data.length / 8);
+    gl.disable(gl.BLEND);
+    gl.bindVertexArray(wholeScreen);
+  }
+  function particles(layer, out) {
+    let s = systems.get(layer);
+    if (!s) {
+      const def = SCENE.particles?.[layer.particle];
+      if (!def) return;
+      systems.set(layer, (s = new System(def, layer.changes ?? {})));
+      s.warm();
+    }
+    let at = null;
+    if (pointer.seen) {
+      const [a, b, c, d, x, y] = transform(layer), det = a * d - b * c || 1;
+      const dx = pointer.x * SCENE.width - x, dy = (1 - pointer.y) * SCENE.height - y;
+      at = [(d * dx - b * dy) / det, (a * dy - c * dx) / det];
+    }
+    s.step(step, at);
+    for (const one of s.all) drawSprites(one, layer, out);
+  }
+  let step = 0;
+
+  // ---- moving characters: a picture on a mesh, bent by bones ----
+
+  const puppets = new Map();
+  let mesh = null;
+  const times = (a, b) => { const o = new Float32Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) for (let k = 0; k < 4; k++) o[c * 4 + r] += a[k * 4 + r] * b[c * 4 + k]; return o; };
+  /** Bones only turn, stretch and move here, so this is all the undoing they need. */
+  function undo(m) {
+    const [a, b, , , c, d] = m, det = a * d - b * c || 1e-9, x = m[12], y = m[13];
+    const o = new Float32Array([d / det, -b / det, 0, 0, -c / det, a / det, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    o[12] = -(o[0] * x + o[4] * y); o[13] = -(o[1] * x + o[5] * y);
+    return o;
+  }
+  function pose([x, y, z, , , a, sx, sy, sz]) {
+    const c = Math.cos(a), s = Math.sin(a);
+    return new Float32Array([c * sx, s * sx, 0, 0, -s * sy, c * sy, 0, 0, 0, 0, sz, 0, x, y, z, 1]);
+  }
+  function bend(layer, source) {
+    let q = puppets.get(layer);
+    if (!q) {
+      puppets.set(layer, (q = { data: null }));
+      loading++;
+      fetch(layer.puppet).then((r) => r.json()).then((d) => {
+        const world = [];
+        d.bones.forEach((b, i) => { world[i] = b.parent >= 0 && b.parent < i ? times(world[b.parent], b.at) : Float32Array.from(b.at); });
+        q.rest = world.map(undo);
+        q.out = new Float32Array((d.places.length / 3) * 4);
+        q.data = d;
+      }).catch(() => {}).finally(() => { loading--; });
+    }
+    const d = q.data;
+    if (!d) return null;
+    const chosen = (layer.animations ?? []).find((a) => shown(a.visible));
+    const move = d.animations.find((a) => a.id === chosen?.animation) ?? d.animations[0];
+    const frames = move?.tracks[0]?.length ?? 0;
+    let f = 0;
+    if (frames > 1) {
+      const last = frames - 1;
+      f = time * move.fps * number(chosen?.rate, 1);
+      if (move.mode === 'mirror') { f %= last * 2; if (f > last) f = last * 2 - f; } else if (move.mode === 'single') f = Math.min(f, last); else f %= last;
+    }
+    const i0 = Math.floor(f), part = f - i0, world = [];
+    d.bones.forEach((b, i) => {
+      const t = move?.tracks[i];
+      let local = b.at;
+      if (t?.length) {
+        const a = t[Math.min(i0, t.length - 1)], z = t[Math.min(i0 + 1, t.length - 1)];
+        local = pose(a.map((v, k) => {
+          let to = z[k];
+          // Turn the short way round.
+          if (k === 5) to = v + Math.atan2(Math.sin(to - v), Math.cos(to - v));
+          return v + (to - v) * part;
+        }));
+      }
+      world[i] = b.parent >= 0 && b.parent < i ? times(world[b.parent], local) : local;
+    });
+    const skin = world.map((w, i) => times(w, q.rest[i]));
+    const [w, h] = layerSize(layer);
+    for (let v = 0; v < d.places.length / 3; v++) {
+      const x = d.places[v * 3], y = d.places[v * 3 + 1];
+      let ox = 0, oy = 0, total = 0;
+      for (let k = 0; k < 4; k++) {
+        const weight = d.weights[v * 4 + k], m = skin[d.links[v * 4 + k]];
+        if (!weight || !m) continue;
+        total += weight;
+        ox += weight * (m[0] * x + m[4] * y + m[12]);
+        oy += weight * (m[1] * x + m[5] * y + m[13]);
+      }
+      if (total) { ox /= total; oy /= total; } else { ox = x; oy = y; }
+      q.out.set([(ox / w) * 2, (-oy / h) * 2, d.uvs[v * 2], d.uvs[v * 2 + 1]], v * 4);
+    }
+    if (!mesh) {
+      const p = gl.createProgram();
+      for (const [type, code] of [
+        [gl.VERTEX_SHADER, 'attribute vec4 v; varying vec2 uv; void main() { uv = v.zw; gl_Position = vec4(v.xy, 0.0, 1.0); }'],
+        [gl.FRAGMENT_SHADER, 'precision mediump float; varying vec2 uv; uniform sampler2D t; void main() { gl_FragColor = texture2D(t, uv); }'],
+      ]) {
+        const s = gl.createShader(type);
+        gl.shaderSource(s, code);
+        gl.compileShader(s);
+        gl.attachShader(p, s);
+      }
+      gl.bindAttribLocation(p, 0, 'v');
+      gl.linkProgram(p);
+      mesh = { p };
+    }
+    if (!q.vao) {
+      q.vao = gl.createVertexArray();
+      gl.bindVertexArray(q.vao);
+      q.buffer = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, q.buffer);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, Uint16Array.from(d.corners), gl.STATIC_DRAW);
+    }
+    const out = borrow(...bufferSize(layer));
+    gl.useProgram(mesh.p);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, out.buffer);
+    gl.viewport(0, 0, out.w, out.h);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, source);
+    gl.bindVertexArray(q.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, q.buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, q.out, gl.STREAM_DRAW);
+    gl.enable(gl.BLEND);
+    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.drawElements(gl.TRIANGLES, d.corners.length, gl.UNSIGNED_SHORT, 0);
+    gl.disable(gl.BLEND);
+    gl.bindVertexArray(wholeScreen);
+    return out;
+  }
+
+  // ---- sound: off unless the user turns it on ----
+
+  let loudness = 0;
+  const players = new Map();
+  function sounds(quiet) {
+    for (const layer of SCENE.layers) {
+      if (!layer.sounds?.length) continue;
+      let q = players.get(layer);
+      const on = !quiet && loudness > 0 && visible(layer);
+      if (!q) {
+        if (!on) continue;
+        players.set(layer, (q = { audio: new Audio(), at: -1 }));
+        const next = () => {
+          const n = layer.sounds.length;
+          q.at = layer.playback === 'random' && n > 1 ? (q.at + 1 + Math.floor(Math.random() * (n - 1))) % n : (q.at + 1) % n;
+          q.audio.src = layer.sounds[q.at];
+        };
+        q.audio.loop = layer.sounds.length === 1 && layer.playback !== 'single';
+        q.audio.onended = () => { if (layer.playback !== 'single') { next(); q.audio.play().catch(() => {}); } };
+        next();
+      }
+      q.audio.volume = clamp01(loudness * number(layer.volume, 1));
+      if (on && q.audio.paused && !q.audio.ended) q.audio.play().catch(() => {});
+      if (!on && !q.audio.paused) q.audio.pause();
+    }
+  }
+  window.wallpaperSound = (level) => { loudness = level; sounds(false); };
+  window.wallpaperPointer = (x, y) => {
+    // The scene fills the window and is cut at the sides, so undo that.
+    const k = Math.max(innerWidth / SCENE.width, innerHeight / SCENE.height);
+    pointer.toX = 0.5 + ((x - 0.5) * innerWidth) / (SCENE.width * k);
+    pointer.toY = 0.5 + ((y - 0.5) * innerHeight) / (SCENE.height * k);
+    pointer.seen = true;
+  };
+
   // ---- layers ----
 
+  /** The picture so far, for effects that look at what is behind them. */
+  let behind = null;
   const byId = new Map(SCENE.layers.map((l) => [l.id, l]));
 
   function bufferSize(layer) {
@@ -368,6 +884,7 @@
     return layer.fullscreen ? [canvas.width, canvas.height] : [fit(w, sx), fit(h, sy)];
   }
   function layerSize(layer) {
+    if (layer.words) { const t = words(layer); return [t.w, t.h]; }
     const info = SCENE.textures[layer.texture];
     return vector(layer.size, 2, info ? [info.w, info.h] : [SCENE.width, SCENE.height]);
   }
@@ -385,6 +902,16 @@
     };
     for (const e of layer.effects) {
       if (!shown(e.visible)) continue;
+      const programs = programsFor(e);
+      if (programs) {
+        const done = runEffect(e, programs, now, w, h, layer.fullscreen ? [SCENE.width, SCENE.height] : layerSize(layer), layer, depth);
+        if (done.held) {
+          if (held) giveBack(held);
+          held = done.held;
+          now = done.texture;
+        }
+        continue;
+      }
       const v = e.values ?? {}, tex = e.textures ?? [], combos = e.combos ?? {};
       const mask = (i) => { const t = picture(tex[i]); return { t: t ?? white, values: { hasMask: t ? 1 : 0 } }; };
       const n = (key, fallback) => number(v[key], fallback);
@@ -440,10 +967,29 @@
   }
 
   function drawLayer(layer, depth = 0) {
-    const source = layer.solid ? white : picture(layer.texture);
-    if (!source) return null;
+    owner = layer;
+    let source = layer.solid ? white : layer.words ? words(layer).texture : picture(layer.texture);
+    let made = null;
+    if (layer.compose) {
+      if (!behind) return null;
+      const [w, h] = layerSize(layer), [a, b, c, d, x, y] = transform(layer);
+      made = borrow(...bufferSize(layer));
+      pass('under', made, [behind], { forward: [a * w, b * h, c * w, d * h], offset: [x, y], view: [SCENE.width, SCENE.height] });
+    } else if (!source) return null;
+    const cells = SCENE.textures[layer.texture]?.frames;
+    if (cells && source) {
+      let t = time % (cells.reduce((n, c) => n + c[4], 0) || 1), i = 0;
+      while (i < cells.length - 1 && t > cells[i][4]) t -= cells[i++][4];
+      made = borrow(...bufferSize(layer));
+      pass('frame', made, [source], { cell: cells[i].slice(0, 4) });
+    }
+    if (layer.puppet && source) made = bend(layer, source);
     const [w, h] = layerSize(layer);
-    return withEffects(layer, source, w / h, depth);
+    const done = withEffects(layer, made?.texture ?? source, w / h, depth);
+    if (!made) return done;
+    if (!done.held) return { texture: made.texture, held: made };
+    giveBack(made);
+    return done;
   }
 
   /** Where a layer sits, with its parents applied: turn and scale, then move. */
@@ -470,7 +1016,10 @@
     gl.clear(gl.COLOR_BUFFER_BIT);
 
     for (const layer of SCENE.layers) {
-      if (!(layer.texture || layer.solid || layer.fullscreen) || !visible(layer)) continue;
+      if (!(layer.texture || layer.solid || layer.fullscreen || layer.words || layer.compose || layer.particle) || !visible(layer)) continue;
+      owner = layer;
+      behind = picture.texture;
+      if (layer.particle) { particles(layer, picture); continue; }
       if (layer.fullscreen) {
         const done = withEffects(layer, picture.texture, canvas.width / canvas.height, 0);
         if (done.held) { giveBack(picture); picture = done.held; }
@@ -480,16 +1029,16 @@
       if (alpha <= 0) continue;
       const drawn = drawLayer(layer);
       if (!drawn) continue;
-      const [w, h] = layerSize(layer), [a, b, c, d, x, y] = transform(layer);
+      const [w, h] = layerSize(layer), [a, b, c, d, x, y] = transform(layer), [shiftX, shiftY] = parallax(layer);
       const det = a * d - b * c;
       if (Math.abs(det) > 1e-9) {
         const bright = number(layer.brightness, 1);
         const out = borrow(canvas.width, canvas.height);
         pass('place', out, [picture.texture, drawn.texture], {
           matrix: [d / det / w, -b / det / w, -c / det / h, a / det / h],
-          offset: [x, y],
+          offset: [x + shiftX, y + shiftY],
           view: [SCENE.width, SCENE.height],
-          color: [...vector(layer.color, 3, [1, 1, 1]).map((v) => v * bright), alpha],
+          color: [...(layer.words ? [1, 1, 1] : vector(layer.color, 3, [1, 1, 1])).map((v) => v * bright), alpha],
           mode: number(layer.colorBlendMode, 0) || (layer.additive ? 9 : 0),
         });
         giveBack(picture);
@@ -518,7 +1067,11 @@
   let last = 0, slow = 0;
   function loop(t) {
     requestAnimationFrame(loop);
-    time += Math.min(0.1, Math.max(0, (t - last) / 1000));
+    step = last ? Math.min(0.1, Math.max(0, (t - last) / 1000)) : 0;
+    time += step;
+    engine.frametime = step;
+    movePointer(step);
+    sounds(false);
     // On a weak graphics chip, trade sharpness for a steady picture.
     slow = ready && t - last > 50 ? slow + 1 : Math.max(0, slow - 0.5);
     if (slow > 12 && quality > 0.55) {
@@ -543,6 +1096,7 @@
   canvas.addEventListener('webglcontextlost', () => setTimeout(() => location.reload(), 500));
 
   window.wallpaperPropertyListener = {
+    setPaused(paused) { sounds(paused); },
     applyUserProperties(all) {
       for (const [name, p] of Object.entries(all ?? {})) if (p && 'value' in p) settings[name] = p.value;
       engine.userProperties = settings;

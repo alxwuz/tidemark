@@ -161,6 +161,8 @@ const BRIDGE: &str = include_str!("wallpaper_bridge.js");
 
 /// Adds the parts of Wallpaper Engine's browser API that web wallpapers expect.
 pub fn with_bridge(html: &str, folder: &Path) -> String {
+    let fresh = crate::scene::with_player(html);
+    let html = fresh.as_deref().unwrap_or(html);
     let properties = manifest(folder).map(|m| m["general"]["properties"].clone()).unwrap_or(Value::Null);
     // "<" is escaped so a property cannot close the script tag.
     let properties = properties.to_string().replace('<', "\\u003c");

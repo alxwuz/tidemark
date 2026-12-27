@@ -1,4 +1,5 @@
 mod db;
+mod puppet;
 mod scene;
 mod server;
 mod settings;
@@ -589,6 +590,15 @@ fn convert_scene(folder: &Path, entry: &Path, dest: &Path) -> Res<()> {
     Ok(())
 }
 
+/// The settings a wallpaper offers, as its maker wrote them.
+#[tauri::command]
+fn wallpaper_options(state: State<App>, id: i64) -> Res<serde_json::Value> {
+    let file = state.core().db.background_file(id).map_err(text)?;
+    let folder = file.as_deref().and_then(|f| f.split_once('/')).map(|(name, _)| state.media_dir.join(name));
+    let manifest = folder.and_then(|f| wallpaper_engine::manifest(&f)).unwrap_or_default();
+    Ok(manifest["general"]["properties"].clone())
+}
+
 #[tauri::command]
 fn delete_background(state: State<App>, id: i64) -> Res<Vec<ImportedBackground>> {
     let core = state.core();
@@ -835,6 +845,7 @@ pub fn run() {
             backgrounds,
             import_backgrounds,
             delete_background,
+            wallpaper_options,
             find_wallpapers,
             add_wallpaper,
             music,

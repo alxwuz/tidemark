@@ -117,6 +117,7 @@ export const api = {
   importBackgrounds: () => invoke<number | null>('import_backgrounds'),
   findWallpapers: (zip: boolean) => invoke<FoundWallpaper[] | null>('find_wallpapers', { zip }),
   addWallpaper: (index: number) => invoke<number>('add_wallpaper', { index }),
+  wallpaperOptions: (id: number) => invoke<Record<string, Record<string, unknown>> | null>('wallpaper_options', { id }),
   deleteBackground: (id: number) => invoke<Imported[]>('delete_background', { id }),
   music: () => invoke<SavedMusic[]>('music'),
   saveMusic: (name: string, videoId: string | null, listId: string | null) =>

@@ -19,9 +19,28 @@
     parent.postMessage({ from: 'tidemark-wallpaper' }, '*');
   };
 
-  // Backgrounds are silent.
+  // Silent unless the user turns wallpaper sound on.
+  let loudness = 0;
+  const media = new Set();
   const play = HTMLMediaElement.prototype.play;
-  HTMLMediaElement.prototype.play = function () { this.muted = true; return play.call(this); };
+  HTMLMediaElement.prototype.play = function () {
+    media.add(this);
+    this.muted = loudness === 0;
+    return play.call(this);
+  };
+  const sound = (level) => {
+    if (level === loudness) return;
+    loudness = level;
+    for (const m of media) { m.muted = level === 0; if (!window.wallpaperSound) m.volume = level; }
+    window.wallpaperSound?.(level);
+  };
+
+  // The frame does not take the mouse itself, so Tidemark tells it where it is.
+  const mouse = (x, y) => {
+    window.wallpaperPointer?.(x, y);
+    const at = { clientX: x * innerWidth, clientY: y * innerHeight, bubbles: true };
+    (document.elementFromPoint(at.clientX, at.clientY) ?? document).dispatchEvent(new MouseEvent('mousemove', at));
+  };
 
   // Visualisers get silence, since Tidemark does not record system sound.
   window.wallpaperRegisterAudioListener = (fn) => { setInterval(() => paused || fn(new Array(128).fill(0)), 100); };
@@ -38,7 +57,18 @@
   });
   addEventListener('message', (e) => {
     if (e.source !== parent || e.data?.to !== 'tidemark-wallpaper') return;
+    if (e.data.mouse) return mouse(...e.data.mouse);
     if (e.data.frame) return frame();
+    if (e.data.options) {
+      // Only what the user changed, on top of the wallpaper's own values.
+      const changed = {};
+      for (const [name, value] of Object.entries(e.data.options)) {
+        if (properties[name]) changed[name] = { ...properties[name], value };
+      }
+      for (const name of e.data.back ?? []) if (properties[name]) changed[name] = properties[name];
+      return tell('applyUserProperties', changed);
+    }
+    if (e.data.sound !== undefined) return sound(e.data.sound);
     if (e.data.fps !== fps) { fps = e.data.fps; tell('applyGeneralProperties', { fps }); }
     if (e.data.paused !== paused) {
       paused = e.data.paused;

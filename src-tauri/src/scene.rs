@@ -1,21 +1,31 @@
 //! Turns a Wallpaper Engine scene into a small web wallpaper.
 //!
 //! A scene is a list of picture layers with effects, packed in a .pkg file.
-//! The pictures are converted here to PNG, JPEG or MP4, and scene_player.js
-//! draws the layers. Particles, text and sound are left out.
+//! The pictures are converted here to PNG, JPEG or MP4, and the rest is written
+//! down as plain data. scene_player.js then draws it.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 
-const PLAYER: &str = include_str!("scene_player.js");
+use crate::puppet;
 
-/// Effects scene_player.js can draw. Others are skipped, which leaves the
-/// layer visible without that effect.
-const EFFECTS: [&str; 9] = [
-    "waterripple", "waterwaves", "foliagesway", "blend", "scroll", "pulse", "opacity", "tint", "perspective",
-];
+const PLAYER: [&str; 3] =
+    [include_str!("scene_shaders.js"), include_str!("scene_particles.js"), include_str!("scene_player.js")];
+
+const DATA: &str = "<script>const SCENE = ";
+
+/// Puts the current player into a converted page. Pages hold only their data,
+/// or an older player that this replaces, so updates reach every wallpaper.
+pub fn with_player(html: &str) -> Option<String> {
+    let start = html.find(DATA)?;
+    // The data is one line of JSON, so the first line end closes it.
+    let end = start + html[start..].find(";\n")? + 2;
+    let old = "canvas{display:block;width:100%;height:100%;object-fit:cover}</style>";
+    let top = html[..end].replace(old, "canvas{display:block;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .25s}</style>");
+    Some(format!("{top}{}</script></body></html>", PLAYER.join("\n")))
+}
 
 type Res<T> = Result<T, String>;
 
@@ -101,13 +111,24 @@ pub fn convert(folder: &Path, scene: &str, to: &Path) -> Res<()> {
     let files = Files::open(folder, scene)?;
     let source = files.json(scene).ok_or("The scene file can't be read.")?;
     let mut textures = Textures { files: &files, to, done: Map::new(), names: HashMap::new() };
+    let mut shaders = Map::new();
+    let mut particles = Map::new();
+    let mut fonts = Map::new();
+    let mut copies = 0;
+    let mut copy = |name: &str| -> Option<String> {
+        let ext = Path::new(name).extension()?.to_str()?.to_lowercase();
+        let file = format!("f{copies}.{ext}");
+        std::fs::write(to.join(&file), files.get(name)?).ok()?;
+        copies += 1;
+        Some(file)
+    };
     std::fs::create_dir_all(to).map_err(|e| e.to_string())?;
 
     let mut layers = vec![];
     for object in source["objects"].as_array().into_iter().flatten() {
         // Parents without a picture still move their children.
         let mut layer = Map::new();
-        for key in ["id", "parent", "origin", "scale", "angles", "size", "alpha", "color", "brightness", "visible", "colorBlendMode"] {
+        for key in ["id", "parent", "origin", "scale", "angles", "size", "alpha", "color", "brightness", "visible", "colorBlendMode", "name", "parallaxDepth", "text", "volume"] {
             if let Some(v) = object.get(key) {
                 layer.insert(key.into(), v.clone());
             }
@@ -117,7 +138,17 @@ pub fn convert(folder: &Path, scene: &str, to: &Path) -> Res<()> {
             layer.insert("fullscreen".into(), json!(true));
         } else if image.ends_with("util/solidlayer.json") {
             layer.insert("solid".into(), json!(true));
+        } else if image.ends_with("util/composelayer.json") || image.ends_with("util/projectlayer.json") {
+            layer.insert("compose".into(), json!(true));
         } else if let Some(material) = files.json(image).and_then(|m| files.json(m["material"].as_str()?)) {
+            let puppet = files.json(image).and_then(|m| files.get(m["puppet"].as_str()?)).and_then(|d| puppet::read(&d));
+            if let Some(data) = puppet {
+                let file = format!("p{}.json", layers.len());
+                if std::fs::write(to.join(&file), data.to_string()).is_ok() {
+                    layer.insert("puppet".into(), json!(file));
+                    layer.insert("animations".into(), object["animationlayers"].clone());
+                }
+            }
             let pass = &material["passes"][0];
             if let Some(name) = pass["textures"][0].as_str().and_then(|t| textures.add(t)) {
                 layer.insert("texture".into(), json!(name));
@@ -125,13 +156,35 @@ pub fn convert(folder: &Path, scene: &str, to: &Path) -> Res<()> {
             layer.insert("additive".into(), json!(pass["blending"].as_str() == Some("additive")));
         }
 
+        if object.get("text").is_some() {
+            let mut words = Map::new();
+            for key in ["font", "pointsize", "padding", "horizontalalign", "limitwidth", "maxwidth", "dropshadow", "dropshadowcolor", "dropshadowoffset", "dropshadowopacity", "dropshadowsize"] {
+                if let Some(v) = object.get(key) {
+                    words.insert(key.into(), v.clone());
+                }
+            }
+            if let Some(name) = object["font"].as_str().filter(|n| !fonts.contains_key(*n)) {
+                if let Some(file) = copy(name) {
+                    fonts.insert(name.into(), json!(file));
+                }
+            }
+            layer.insert("words".into(), Value::Object(words));
+        }
+        if let Some(name) = object["particle"].as_str() {
+            add_particles(&files, &mut textures, name, &mut particles, 0);
+            layer.insert("particle".into(), json!(name));
+            layer.insert("changes".into(), object["instanceoverride"].clone());
+        }
+        if let Some(list) = object["sound"].as_array() {
+            let list: Vec<String> = list.iter().filter_map(|s| copy(s.as_str()?)).collect();
+            layer.insert("sounds".into(), json!(list));
+            layer.insert("playback".into(), object["playbackmode"].clone());
+        }
+
         let mut effects = vec![];
         for effect in object["effects"].as_array().into_iter().flatten() {
             let file = effect["file"].as_str().unwrap_or("");
             let kind = file.rsplit('/').nth(1).unwrap_or("");
-            if !EFFECTS.contains(&kind) {
-                continue;
-            }
             let pass = &effect["passes"][0];
             let used: Vec<Value> = pass["textures"]
                 .as_array()
@@ -145,12 +198,14 @@ pub fn convert(folder: &Path, scene: &str, to: &Path) -> Res<()> {
                 "values": pass.get("constantshadervalues"),
                 "combos": pass.get("combos"),
                 "textures": used,
+                "passes": passes(&files, &mut textures, file, effect, &mut shaders),
+                "fbos": files.json(file).map(|f| f["fbos"].clone()),
             }));
         }
         layer.insert("effects".into(), json!(effects));
         layers.push(Value::Object(layer));
     }
-    if !layers.iter().any(|l| l.get("texture").is_some()) {
+    if !layers.iter().any(|l| ["texture", "particle", "words"].iter().any(|k| l.get(*k).is_some())) {
         return Err("This scene has no pictures Tidemark can draw.".into());
     }
 
@@ -160,15 +215,88 @@ pub fn convert(folder: &Path, scene: &str, to: &Path) -> Res<()> {
         "height": view["height"].as_f64().unwrap_or(1080.0),
         "clear": source["general"]["clearcolor"],
         "textures": textures.done,
+        "shaders": shaders,
+        "particles": particles,
+        "fonts": fonts,
+        "camera": {
+            "cameraparallax": source["general"]["cameraparallax"],
+            "cameraparallaxamount": source["general"]["cameraparallaxamount"],
+            "cameraparallaxdelay": source["general"]["cameraparallaxdelay"],
+            "cameraparallaxmouseinfluence": source["general"]["cameraparallaxmouseinfluence"],
+        },
         "layers": layers,
     });
     let data = data.to_string().replace('<', "\\u003c");
     let html = format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"><style>html,body{{margin:0;height:100%;overflow:hidden;background:#000}}\
          canvas{{display:block;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .25s}}</style></head><body><canvas></canvas>\
-         <script>const SCENE = {data};\n{PLAYER}</script></body></html>"
+         {DATA}{data};\n</script></body></html>"
     );
     std::fs::write(to.join("index.html"), html).map_err(|e| e.to_string())
+}
+
+/// The steps of an effect, with the choices this layer made filled in.
+/// Nothing if the package does not hold every part of it.
+fn passes(files: &Files, textures: &mut Textures, file: &str, chosen: &Value, shaders: &mut Map<String, Value>) -> Option<Vec<Value>> {
+    let effect = files.json(file)?;
+    let mut list = vec![];
+    for (i, step) in effect["passes"].as_array()?.iter().enumerate() {
+        if step["command"].is_string() {
+            list.push(json!({ "command": step["command"], "source": step["source"], "target": step["target"] }));
+            continue;
+        }
+        let material = files.json(step["material"].as_str()?)?;
+        let own = &material["passes"][0];
+        let mine = &chosen["passes"][i];
+        let shader = own["shader"].as_str()?;
+        if !shaders.contains_key(shader) {
+            let part = |ext: &str| String::from_utf8(files.get(&format!("shaders/{shader}.{ext}"))?).ok();
+            shaders.insert(shader.into(), json!({ "vert": part("vert")?, "frag": part("frag")? }));
+        }
+        let merge = |key: &str| {
+            let mut all = own[key].as_object().cloned().unwrap_or_default();
+            all.extend(mine[key].as_object().cloned().unwrap_or_default());
+            all
+        };
+        let count = [own, mine].iter().filter_map(|p| p["textures"].as_array()).map(Vec::len).max().unwrap_or(0);
+        let used: Vec<Value> = (0..count)
+            .map(|n| {
+                let name = mine["textures"][n].as_str().or(own["textures"][n].as_str());
+                // Ones that are not here are Wallpaper Engine's own, and the
+                // player has stand-ins for those, by name.
+                name.map_or(Value::Null, |t| textures.add(t).unwrap_or_else(|| t.to_owned()).into())
+            })
+            .collect();
+        list.push(json!({
+            "shader": shader, "target": step["target"], "bind": step["bind"], "textures": used,
+            "combos": merge("combos"), "values": merge("constantshadervalues"),
+        }));
+    }
+    Some(list)
+}
+
+/// Copies a particle system and the ones it sets off.
+fn add_particles(files: &Files, textures: &mut Textures, name: &str, done: &mut Map<String, Value>, depth: u32) {
+    if depth > 4 || done.contains_key(name) {
+        return;
+    }
+    let Some(Value::Object(mut def)) = files.json(name) else { return };
+    let material = def.get("material").and_then(Value::as_str).and_then(|m| files.json(m)).unwrap_or_default();
+    let pass = &material["passes"][0];
+    let picture = pass["textures"][0].as_str().unwrap_or("");
+    let texture = textures.add(picture);
+    let frames = texture.as_ref().and_then(|t| textures.done[t]["frames"].as_array().map(Vec::len));
+    def.insert("frames".into(), json!(frames.unwrap_or(1)));
+    def.insert("texture".into(), json!(texture));
+    def.insert("picture".into(), json!(picture));
+    def.insert("additive".into(), json!(pass["blending"].as_str() == Some("additive")));
+    def.insert("bright".into(), pass["constantshadervalues"]["ui_editor_properties_overbright"].clone());
+    let children: Vec<String> =
+        def.get("children").and_then(Value::as_array).into_iter().flatten().filter_map(|c| Some(c["name"].as_str()?.to_owned())).collect();
+    done.insert(name.into(), Value::Object(def));
+    for child in children {
+        add_particles(files, textures, &child, done, depth + 1);
+    }
 }
 
 struct Textures<'a> {
@@ -201,7 +329,12 @@ impl Textures<'_> {
         let picture = decode(&self.files.get(&format!("materials/{name}.tex"))?)?;
         let file = format!("t{}.{}", self.done.len(), picture.ext);
         std::fs::write(self.to.join(&file), &picture.data).ok()?;
-        Some(json!({ "file": file, "w": picture.width, "h": picture.height, "repeat": picture.repeat }))
+        let mut info = json!({ "file": file, "w": picture.width, "h": picture.height, "repeat": picture.repeat });
+        if !picture.frames.is_empty() {
+            let (w, h) = (picture.width as f32, picture.height as f32);
+            info["frames"] = picture.frames.iter().map(|[x, y, fw, fh, t]| json!([x / w, y / h, fw / w, fh / h, t])).collect();
+        }
+        Some(info)
     }
 }
 
@@ -211,6 +344,34 @@ struct Picture {
     width: usize,
     height: usize,
     repeat: bool,
+    /// Left, top, width, height and seconds of each picture on a sheet.
+    frames: Vec<[f32; 5]>,
+}
+
+/// Sheets of pictures say where each one is at the very end of the file.
+fn frames(tex: &[u8]) -> Option<Vec<[f32; 5]>> {
+    let at = tex.windows(5).rposition(|w| w == b"TEXS0")?;
+    let mut r = Reader { data: tex, at };
+    let version = r.until_zero()?;
+    let count = r.size().filter(|n| *n <= 4096)?;
+    if version >= b"TEXS0003".as_slice() {
+        r.bytes(8)?;
+    }
+    let whole = version < b"TEXS0002".as_slice();
+    let mut list = vec![];
+    for _ in 0..count {
+        let sheet = r.int()?;
+        let mut value = |int: bool| {
+            let v = r.int()?;
+            Some(if int { v as f32 } else { f32::from_bits(v as u32) })
+        };
+        let time = value(false)?;
+        let [x, y, w, _, _, h] = [value(whole)?, value(whole)?, value(whole)?, value(whole)?, value(whole)?, value(whole)?];
+        if sheet == 0 && w > 0.0 && h > 0.0 && [x, y, w, h, time].iter().all(|v| v.is_finite()) {
+            list.push([x, y, w, h, time.max(0.01)]);
+        }
+    }
+    Some(list)
 }
 
 /// The largest side any texture may claim, so a damaged file cannot ask for
@@ -263,7 +424,8 @@ fn decode(tex: &[u8]) -> Option<Picture> {
     };
 
     let repeat = flags & 2 == 0;
-    let ready = |ext, data| Some(Picture { data, ext, width: w, height: h, repeat });
+    let frames = if flags & 4 != 0 { frames(tex).unwrap_or_default() } else { vec![] };
+    let ready = |ext, data| Some(Picture { data, ext, width: w, height: h, repeat, frames: frames.clone() });
     if video || data.get(4..8) == Some(b"ftyp") {
         return ready("mp4", data);
     }
@@ -298,7 +460,7 @@ fn decode(tex: &[u8]) -> Option<Picture> {
     png.set_color(png::ColorType::Rgba);
     png.set_compression(png::Compression::Fast);
     png.write_header().ok()?.write_image_data(&cropped).ok()?;
-    Some(Picture { data, ext: "png", width: cw, height: ch, repeat })
+    Some(Picture { data, ext: "png", width: cw, height: ch, repeat, frames: frames.clone() })
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -370,6 +532,15 @@ mod tests {
         let out = blocks(&block, 4, 4, Block::Dxt1).unwrap();
         assert_eq!(out[..8], [0, 0, 255, 255, 255, 0, 0, 255]);
         assert!(blocks(&block, 8, 8, Block::Dxt1).is_none());
+    }
+
+    #[test]
+    fn older_pages_get_the_current_player() {
+        let old = "<html><canvas></canvas><script>const SCENE = {\"a\":\"x;y\"};\n(() => { old(); })();</script></body></html>";
+        let new = with_player(old).unwrap();
+        assert!(new.contains("{\"a\":\"x;y\"};\n"));
+        assert!(!new.contains("old()") && new.contains("makeParticles") && new.ends_with("</html>"));
+        assert!(with_player("<html>another wallpaper</html>").is_none());
     }
 
     #[test]

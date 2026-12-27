@@ -114,7 +114,8 @@
   .app {
     position: relative;
     height: 100%;
-    overflow: hidden;
+    /* Unlike hidden, this cannot be scrolled by focus or by script. */
+    overflow: clip;
   }
 
   .app.break {

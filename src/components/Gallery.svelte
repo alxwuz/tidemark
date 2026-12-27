@@ -8,6 +8,8 @@
   import Choice from './Choice.svelte';
   import Drawer from './Drawer.svelte';
   import Media from './Media.svelte';
+  import Options from './Options.svelte';
+  import Switch from './Switch.svelte';
   import Slider from './Slider.svelte';
 
   const WIDTH = 240;
@@ -19,7 +21,7 @@
   let chosen = $state<number[]>([]);
   let done = $state(0);
 
-  const kinds = { video: 'Video', web: 'Web page', scene: 'Scene. Pictures and motion only, no particles, text or sound' };
+  const kinds = { video: 'Video', web: 'Web page', scene: 'Scene' };
 
   async function findWallpapers(zip: boolean) {
     importing = true;
@@ -236,6 +238,7 @@
 
   <section>
     <h3>{current.name}</h3>
+    {#if current.type === 'web'}{#key current.key}<Options id={current.id} key={current.key} />{/key}{/if}
     <Slider label="Brightness" min={0.2} max={1.8} value={tune.brightness} oninput={(brightness) => adjust({ brightness })} />
     <Slider label="Blur" value={tune.blur} oninput={(blur) => adjust({ blur })} />
     <Slider
@@ -254,6 +257,14 @@
     <h3>Over every background</h3>
     <Slider label="Under the water" value={store.settings.water} oninput={(water) => store.set({ water })} />
     <Slider label="Shadow behind text" value={store.settings.shade} oninput={(shade) => store.set({ shade })} />
+  </section>
+
+  <section>
+    <h3>Wallpaper sound</h3>
+    <Switch label="Play sound from wallpapers" checked={store.settings.wallpaper_sound} onchange={(wallpaper_sound) => store.set({ wallpaper_sound })} />
+    {#if store.settings.wallpaper_sound}
+      <Slider label="Wallpaper volume" value={store.settings.wallpaper_volume} oninput={(wallpaper_volume) => store.set({ wallpaper_volume })} />
+    {/if}
   </section>
 
   <section>

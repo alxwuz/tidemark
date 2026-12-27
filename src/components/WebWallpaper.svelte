@@ -3,7 +3,8 @@
   import { Pacer } from '../lib/renderer';
   import { store } from '../lib/store.svelte';
 
-  let { bg }: { bg: Extract<Background, { id: number }> } = $props();
+  /** `live` is the one on screen, not a preview, so only it makes sound. */
+  let { bg, live = true }: { bg: Extract<Background, { id: number }>; live?: boolean } = $props();
 
   let frame = $state<HTMLIFrameElement>();
   let settled = $state(false);
@@ -18,6 +19,32 @@
   }
   const tell = () => send({ paused, fps: store.settings.fps_cap || 60 });
   $effect(tell);
+
+  const options = $derived(JSON.stringify(store.settings.options[bg.key] ?? {}));
+  let sent: Record<string, unknown> = {};
+  /** Sends what changed, and the wallpaper's own value for what was reset. */
+  function tellOptions() {
+    const now = JSON.parse(options);
+    const back = Object.keys(sent).filter((k) => !(k in now));
+    if (Object.keys(now).length || back.length) send({ options: now, back });
+    sent = now;
+  }
+  $effect(tellOptions);
+
+  const sound = $derived(live && store.settings.wallpaper_sound && !paused ? store.settings.wallpaper_volume ** 2 : 0);
+  const tellSound = () => send({ sound });
+  $effect(tellSound);
+
+  /** The frame ignores the mouse so the app keeps it, and passes it on instead. */
+  let moved = false;
+  function point(e: PointerEvent) {
+    if (paused || moved) return;
+    moved = true;
+    requestAnimationFrame(() => {
+      moved = false;
+      send({ mouse: [e.clientX / innerWidth, e.clientY / innerHeight] });
+    });
+  }
 
   // Set while a frame is being drawn. Old enough means the page was reloaded.
   let sentAt = 0;
@@ -41,15 +68,18 @@
   });
 
   function loaded() {
+    sent = {};
     tell();
+    tellOptions();
+    tellSound();
     setTimeout(() => (settled = true), 2000);
   }
 </script>
 
-<svelte:window {onmessage} />
+<svelte:window {onmessage} onpointermove={point} />
 
 <!-- Sandboxed: a downloaded wallpaper can draw, but not reach the app or its files. -->
-<iframe bind:this={frame} src="{store.server.web}/{bg.id}/{page}" title="" sandbox="allow-scripts" tabindex="-1" onload={loaded}></iframe>
+<iframe bind:this={frame} src="{store.server.web}/{bg.id}/{page}" title="" sandbox="allow-scripts" allow="autoplay" tabindex="-1" onload={loaded}></iframe>
 
 <style>
   iframe {
