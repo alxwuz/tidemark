@@ -1,5 +1,5 @@
 import { listen } from '@tauri-apps/api/event';
-import { api, type Imported, type Mode, type Settings, type Snapshot, type Task } from './api';
+import { api, type FoundWallpaper, type Imported, type Mode, type Settings, type Snapshot, type Task } from './api';
 
 export type Panel = 'tasks' | 'backgrounds' | 'stats' | 'settings' | null;
 
@@ -18,7 +18,9 @@ class Store {
   systemCalm = $state(false);
   /** Goes up when a session ends, so stats and tasks know to reload. */
   ended = $state(0);
-  server = '';
+  /** Wallpaper Engine projects waiting to be picked in the gallery. */
+  found = $state<FoundWallpaper[] | null>(null);
+  server = { app: '', web: '' };
   sounds: string[] = [];
   mac = false;
 
@@ -112,6 +114,10 @@ export async function start() {
         store.set({ focus_bg: `file:${e.payload.Ok}` });
         store.say('Background added');
       }
+    }),
+    listen<FoundWallpaper[]>('wallpapers-found', (e) => {
+      store.found = e.payload;
+      store.panel = 'backgrounds';
     }),
     reloadTasks(),
     reloadBackgrounds(),

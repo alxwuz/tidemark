@@ -5,7 +5,7 @@ export const DEFAULT_TUNING: Tuning = { dim: 0.1, blur: 0, speed: 1 };
 
 export type Background =
   | { type: 'scene'; key: string; scene: string; name: string }
-  | { type: 'video' | 'image'; key: string; id: number; name: string; animated: boolean };
+  | { type: 'video' | 'image' | 'web'; key: string; id: number; name: string; file: string; animated: boolean };
 
 export function allBackgrounds(imported: Imported[]): Background[] {
   return [
@@ -15,7 +15,8 @@ export function allBackgrounds(imported: Imported[]): Background[] {
       key: `file:${i.id}`,
       id: i.id,
       name: i.name,
-      animated: i.kind === 'video' || /\.(gif|webp|avif)$/.test(i.file),
+      file: i.file,
+      animated: i.kind !== 'image' || /\.(gif|webp|avif)$/.test(i.file),
     })),
   ];
 }

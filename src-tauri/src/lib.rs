@@ -1,9 +1,11 @@
 mod db;
+mod scene;
 mod server;
 mod settings;
 mod sound;
 mod timer;
 mod tray;
+mod wallpaper_engine;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -34,7 +36,9 @@ struct App {
     tray: tray::Tray,
     window: Mutex<WindowMode>,
     media_dir: PathBuf,
-    server: String,
+    server: server::Urls,
+    /// The last Wallpaper Engine folder looked through. The page picks by number.
+    found: Mutex<Vec<wallpaper_engine::Project>>,
 }
 
 impl App {
@@ -277,7 +281,7 @@ struct Boot {
     timer: Snapshot,
     settings: Settings,
     shortcut_errors: Vec<String>,
-    server: String,
+    server: server::Urls,
     sounds: [&'static str; 5],
     mac: bool,
 }
@@ -459,16 +463,127 @@ fn import_one(state: &App, path: &Path) -> Res<i64> {
     } else {
         return Err(format!("\"{name}\" is not a supported file. Use MP4, WebM, GIF or an image."));
     };
+    add_file(state, path, &name, &ext, kind)
+}
+
+fn random_name() -> Res<String> {
     let mut id = [0u8; 8];
     getrandom::fill(&mut id).map_err(text)?;
-    let file = format!("{}.{ext}", id.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    Ok(id.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn add_file(state: &App, path: &Path, name: &str, ext: &str, kind: &str) -> Res<i64> {
+    let file = format!("{}.{ext}", random_name()?);
     let dest = state.media_dir.join(&file);
     // Copy without holding the lock. Large videos take a while.
     if let Err(e) = std::fs::copy(path, &dest) {
         let _ = std::fs::remove_file(&dest);
         return Err(format!("Could not copy \"{name}\": {e}"));
     }
-    state.core().db.add_background(&name, &file, kind).map_err(text)
+    state.core().db.add_background(name, &file, kind).map_err(text)
+}
+
+#[derive(Clone, Serialize)]
+struct Found {
+    title: String,
+    kind: Option<wallpaper_engine::Kind>,
+    problem: Option<&'static str>,
+}
+
+/// Lets the user pick a Wallpaper Engine folder and lists what is in it.
+/// Returns nothing if they cancel.
+#[tauri::command]
+async fn find_wallpapers(app: AppHandle, zip: bool) -> Res<Option<Vec<Found>>> {
+    if zip {
+        let picked = app.dialog().file().add_filter("Zip files", &["zip"]).blocking_pick_file();
+        return match picked.and_then(|f| f.into_path().ok()) {
+            Some(file) => look_in_zip(&app, &file).map(Some),
+            None => Ok(None),
+        };
+    }
+    let mut dialog = app.dialog().file().set_title("Choose a Wallpaper Engine folder");
+    if let Some(start) = wallpaper_engine::steam_folder() {
+        dialog = dialog.set_directory(start);
+    }
+    match dialog.blocking_pick_folder().and_then(|f| f.into_path().ok()) {
+        Some(folder) => Ok(Some(look_in(&app, &folder))),
+        None => Ok(None),
+    }
+}
+
+/// Unpacked zips live here until the next one, or the next launch.
+fn unpack_dir(media_dir: &Path) -> PathBuf {
+    media_dir.with_file_name("unpacked")
+}
+
+fn look_in_zip(app: &AppHandle, zip: &Path) -> Res<Vec<Found>> {
+    let dir = unpack_dir(&app.state::<App>().media_dir);
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).map_err(text)?;
+    }
+    wallpaper_engine::unzip(zip, &dir)?;
+    Ok(look_in(app, &dir))
+}
+
+fn look_in(app: &AppHandle, folder: &Path) -> Vec<Found> {
+    let projects = wallpaper_engine::find(folder);
+    let list = projects
+        .iter()
+        .map(|p| Found {
+            title: p.title.clone(),
+            kind: p.entry.as_ref().ok().map(|(k, _)| *k),
+            problem: p.entry.as_ref().err().copied(),
+        })
+        .collect();
+    *app.state::<App>().found.lock().unwrap_or_else(|e| e.into_inner()) = projects;
+    list
+}
+
+/// Adds one wallpaper from the last list.
+#[tauri::command]
+async fn add_wallpaper(app: AppHandle, index: usize) -> Res<i64> {
+    let state = app.state::<App>();
+    let project = state.found.lock().unwrap_or_else(|e| e.into_inner()).get(index).cloned();
+    let project = project.ok_or("That wallpaper is no longer in the list.")?;
+    let (kind, entry) = project.entry?;
+    if kind == wallpaper_engine::Kind::Video {
+        let ext = entry.extension().and_then(|e| e.to_str()).unwrap_or("mp4").to_lowercase();
+        return add_file(&state, &entry, &project.title, &ext, "video");
+    }
+    // Web wallpapers need everything beside them, so the whole folder is copied.
+    let name = random_name()?;
+    let dest = state.media_dir.join(&name);
+    if kind == wallpaper_engine::Kind::Scene {
+        if let Err(e) = convert_scene(&project.folder, &entry, &dest) {
+            let _ = std::fs::remove_dir_all(&dest);
+            return Err(format!("\"{}\" could not be added. {e}", project.title));
+        }
+        let id = state.core().db.add_background(&project.title, &format!("{name}/index.html"), "web");
+        return id.map_err(text);
+    }
+    let root = project.folder.canonicalize().map_err(text)?;
+    let inner = entry.strip_prefix(&root).map_err(text)?.to_string_lossy().replace('\\', "/");
+    if let Err(e) = wallpaper_engine::copy_folder(&root, &dest) {
+        let _ = std::fs::remove_dir_all(&dest);
+        return Err(format!("Could not copy \"{}\": {e}", project.title));
+    }
+    let id = state.core().db.add_background(&project.title, &format!("{name}/{inner}"), "web");
+    id.map_err(text)
+}
+
+fn convert_scene(folder: &Path, entry: &Path, dest: &Path) -> Res<()> {
+    let file = entry.with_extension("json");
+    let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("scene.json");
+    scene::convert(folder, name, dest)?;
+    // Its settings and gallery picture are read from here later.
+    std::fs::copy(folder.join("project.json"), dest.join("project.json")).map_err(text)?;
+    let preview = wallpaper_engine::manifest(folder).and_then(|m| Some(m["preview"].as_str()?.to_owned()));
+    if let Some((name, path)) = preview.and_then(|p| Some((p.clone(), wallpaper_engine::inside(folder, &p)?))) {
+        if !name.contains(['/', '\\']) {
+            log(std::fs::copy(path, dest.join(name)));
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -476,7 +591,11 @@ fn delete_background(state: State<App>, id: i64) -> Res<Vec<ImportedBackground>>
     let core = state.core();
     if let Some(file) = core.db.background_file(id).map_err(text)? {
         core.db.delete_background(id).map_err(text)?;
-        log(std::fs::remove_file(state.media_dir.join(file)));
+        // A web wallpaper is a folder in here, "<random name>/<its page>".
+        match file.split_once('/') {
+            Some((folder, _)) => log(std::fs::remove_dir_all(state.media_dir.join(folder))),
+            None => log(std::fs::remove_file(state.media_dir.join(file))),
+        };
     }
     core.db.backgrounds().map_err(text)
 }
@@ -634,6 +753,7 @@ pub fn run() {
             let dir = app.path().app_data_dir()?;
             let media_dir = dir.join("backgrounds");
             std::fs::create_dir_all(&media_dir)?;
+            let _ = std::fs::remove_dir_all(unpack_dir(&media_dir));
 
             let db = Db::open(&dir.join("tidemark.db"))?;
             let settings = db.get::<Settings>("settings").unwrap_or_default().sanitized();
@@ -647,7 +767,8 @@ pub fn run() {
             let server = server::start(Arc::new(move |id| {
                 let state = lookup.try_state::<App>()?;
                 let file = state.core().db.background_file(id).ok()??;
-                Some(folder.join(file))
+                let top = file.split_once('/').map_or(folder.clone(), |(name, _)| folder.join(name));
+                Some(server::Media { path: folder.join(file), folder: top })
             }))
             .map_err(|e| e.to_string())?;
 
@@ -661,6 +782,7 @@ pub fn run() {
                 window: Mutex::new(WindowMode { mode: Mode::Normal, before: None }),
                 media_dir,
                 server,
+                found: Mutex::new(vec![]),
             });
             std::thread::spawn(move || run_clock(handle));
             Ok(())
@@ -676,6 +798,18 @@ pub fn run() {
             WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
                 let (app, paths) = (window.app_handle().clone(), paths.clone());
                 std::thread::spawn(move || {
+                    let zip = paths.iter().find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")));
+                    if let Some(zip) = zip {
+                        match look_in_zip(&app, zip) {
+                            Ok(found) => app.emit("wallpapers-found", found).unwrap_or(()),
+                            Err(e) => app.emit("dropped", Err::<Option<i64>, _>(e)).unwrap_or(()),
+                        }
+                        return;
+                    }
+                    if let Some(folder) = paths.iter().find(|p| p.is_dir()) {
+                        let _ = app.emit("wallpapers-found", look_in(&app, folder));
+                        return;
+                    }
                     let result = import(&app, paths);
                     let _ = app.emit("dropped", result);
                 });
@@ -698,6 +832,8 @@ pub fn run() {
             backgrounds,
             import_backgrounds,
             delete_background,
+            find_wallpapers,
+            add_wallpaper,
             music,
             save_music,
             rename_music,

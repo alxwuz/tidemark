@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Background } from '../lib/backgrounds';
+  import WebWallpaper from './WebWallpaper.svelte';
   import { store } from '../lib/store.svelte';
 
   interface Props {
@@ -9,7 +10,7 @@
   }
   let { bg, speed = 1, onfail }: Props = $props();
 
-  const src = $derived(`${store.server}/media/${bg.id}`);
+  const src = $derived(`${store.server.app}/media/${bg.id}`);
   const moving = $derived(store.visible && !store.calm);
   let video = $state<HTMLVideoElement>();
 
@@ -36,6 +37,8 @@
 {#if bg.type === 'video'}
   <!-- svelte-ignore a11y_media_has_caption -->
   <video bind:this={video} {src} muted loop playsinline preload="auto" onloadeddata={(e) => (e.currentTarget.playbackRate = speed)} onerror={() => onfail?.()}></video>
+{:else if bg.type === 'web'}
+  <WebWallpaper {bg} />
 {:else if bg.animated && !moving}
   <canvas {@attach still}></canvas>
 {:else}

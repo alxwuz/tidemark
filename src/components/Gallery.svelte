@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { Plus, Trash2 } from '@lucide/svelte';
+  import { FileArchive, FolderOpen, Globe, Plus, Trash2 } from '@lucide/svelte';
   import { api, type Tuning } from '../lib/api';
   import { allBackgrounds, DEFAULT_TUNING, pick, type Background } from '../lib/backgrounds';
   import { Renderer } from '../lib/renderer';
@@ -16,6 +16,49 @@
   let slot = $state<'focus' | 'break'>(store.onBreak ? 'break' : 'focus');
   let importing = $state(false);
   let deleting = $state(0);
+  let chosen = $state<number[]>([]);
+  let done = $state(0);
+
+  const kinds = { video: 'Video', web: 'Web page', scene: 'Scene. Pictures and motion only, no particles, text or sound' };
+
+  async function findWallpapers(zip: boolean) {
+    importing = true;
+    try {
+      const list = await api.findWallpapers(zip);
+      if (list) store.found = list;
+    } catch (e) {
+      store.say(`${e}`);
+    } finally {
+      importing = false;
+    }
+  }
+
+  // One that can be used is ticked already. A long list starts empty, so a
+  // whole library is never copied by accident.
+  $effect(() => {
+    const usable = (store.found ?? []).flatMap((f, i) => (f.kind ? [i] : []));
+    chosen = usable.length === 1 ? usable : [];
+  });
+
+  async function addFound() {
+    importing = true;
+    done = 0;
+    let last = 0;
+    const problems: string[] = [];
+    for (const index of [...chosen]) {
+      try {
+        last = await api.addWallpaper(index);
+      } catch (e) {
+        problems.push(`${e}`);
+      }
+      done++;
+    }
+    store.imported = await api.backgrounds();
+    if (last) choose(`file:${last}`);
+    if (problems.length) store.say(problems[0]);
+    importing = false;
+    store.found = null;
+  }
 
   const all = $derived(allBackgrounds(store.imported));
   const current = $derived(pick(all, store.settings, slot));
@@ -105,6 +148,34 @@
 </script>
 
 <Drawer title="Backgrounds">
+  {#if store.found}
+    <div class="found">
+      {#if store.found.length === 0}
+        <p>No Wallpaper Engine wallpapers in that folder. Pick a folder that has a project.json file in it, or one that holds several of them.</p>
+      {:else}
+        <h3>Choose wallpapers to add</h3>
+        <ul class="list">
+          {#each store.found as f, i (i)}
+            <li>
+              <label class={{ off: !f.kind }}>
+                <input type="checkbox" disabled={!f.kind || importing} checked={chosen.includes(i)} onchange={(e) => (chosen = e.currentTarget.checked ? [...chosen, i] : chosen.filter((c) => c !== i))} />
+                <span>{f.title}<small>{f.problem ?? (f.kind && kinds[f.kind])}</small></span>
+              </label>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+      <div class="row">
+        {#if store.found.length}
+          <button class="btn go" disabled={!chosen.length || importing} onclick={addFound}>
+            {importing ? `Adding ${Math.min(done + 1, chosen.length)} of ${chosen.length}` : `Add ${chosen.length || ''}`}
+          </button>
+        {/if}
+        <button class="btn" disabled={importing} onclick={() => (store.found = null)}>{store.found.length ? 'Cancel' : 'Close'}</button>
+      </div>
+    </div>
+  {/if}
+
   <Choice
     label="Choose the background for"
     hideLabel
@@ -129,6 +200,9 @@
           <span class="thumb">
             {#if bg.type === 'scene'}
               <canvas width={WIDTH} height={HEIGHT} {@attach preview(bg.scene)}></canvas>
+            {:else if bg.type === 'web'}
+              <span class="blank"><Globe size={22} /></span>
+              <img src="{store.server.app}/preview/{bg.id}" alt="" onerror={(e) => ((e.currentTarget as HTMLElement).hidden = true)} />
             {:else}
               <Media {bg} />
             {/if}
@@ -151,6 +225,15 @@
     </li>
   </ul>
 
+  <section class="engine">
+    <h3>From Wallpaper Engine</h3>
+    <p class="quiet note">Choose a wallpaper's folder or a zip of it.</p>
+    <div class="row">
+      <button class="btn" onclick={() => findWallpapers(false)} disabled={importing}><FolderOpen size={17} />Folder</button>
+      <button class="btn" onclick={() => findWallpapers(true)} disabled={importing}><FileArchive size={17} />Zip file</button>
+    </div>
+  </section>
+
   <section>
     <h3>{current.name}</h3>
     <Slider label="Dim" value={tune.dim} max={0.9} oninput={(dim) => adjust({ dim })} />
@@ -161,8 +244,8 @@
       max={2}
       step={0.05}
       value={tune.speed}
-      show={current.type === 'image' ? 'Fixed for images' : `${tune.speed.toFixed(2)}×`}
-      disabled={current.type === 'image'}
+      show={current.type === 'image' ? 'Fixed for images' : current.type === 'web' ? 'Set by the wallpaper' : `${tune.speed.toFixed(2)}×`}
+      disabled={current.type === 'image' || current.type === 'web'}
       oninput={(speed) => adjust({ speed })}
     />
   </section>
@@ -251,6 +334,30 @@
     outline-color: var(--accent);
   }
 
+  .thumb {
+    position: relative;
+  }
+
+  .blank {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    color: var(--mist);
+  }
+
+  .thumb img {
+    position: relative;
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  .thumb :global(img[hidden]) {
+    display: none;
+  }
+
   .thumb canvas {
     display: block;
     width: 100%;
@@ -277,6 +384,75 @@
 
   .add:hover {
     border-color: var(--mist);
+  }
+
+  .engine .row {
+    margin-top: var(--s2);
+  }
+
+  .engine .btn {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    justify-content: center;
+    gap: var(--s2);
+  }
+
+  .found {
+    margin-bottom: var(--s5);
+  }
+
+  .list {
+    display: block;
+    max-height: 300px;
+    margin: var(--s2) 0 var(--s3);
+    overflow-y: auto;
+  }
+
+  .list label {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--s3);
+    padding: 7px 0;
+  }
+
+  .list label span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    line-height: 1.3;
+  }
+
+  .list small {
+    display: block;
+    color: var(--mist);
+    font-size: 13px;
+  }
+
+  .list .off {
+    color: var(--mist);
+  }
+
+  .list input {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    margin: 2px 0 0;
+    accent-color: var(--accent);
+  }
+
+  .row {
+    display: flex;
+    gap: var(--s2);
+  }
+
+  .go {
+    background: var(--foam);
+    color: var(--deep);
+    font-weight: 600;
+  }
+
+  .go:hover:not(:disabled) {
+    background: var(--accent);
   }
 
   .delete {

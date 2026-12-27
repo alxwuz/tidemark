@@ -59,7 +59,13 @@ export interface Imported {
   id: number;
   name: string;
   file: string;
-  kind: 'video' | 'image';
+  kind: 'video' | 'image' | 'web';
+}
+
+export interface FoundWallpaper {
+  title: string;
+  kind: 'video' | 'web' | 'scene' | null;
+  problem: string | null;
 }
 
 export interface SavedMusic {
@@ -78,7 +84,7 @@ export interface Boot {
   timer: Snapshot;
   settings: Settings;
   shortcut_errors: string[];
-  server: string;
+  server: { app: string; web: string };
   sounds: string[];
   mac: boolean;
 }
@@ -99,6 +105,8 @@ export const api = {
   stats: () => invoke<Stats>('stats'),
   backgrounds: () => invoke<Imported[]>('backgrounds'),
   importBackgrounds: () => invoke<number | null>('import_backgrounds'),
+  findWallpapers: (zip: boolean) => invoke<FoundWallpaper[] | null>('find_wallpapers', { zip }),
+  addWallpaper: (index: number) => invoke<number>('add_wallpaper', { index }),
   deleteBackground: (id: number) => invoke<Imported[]>('delete_background', { id }),
   music: () => invoke<SavedMusic[]>('music'),
   saveMusic: (name: string, videoId: string | null, listId: string | null) =>

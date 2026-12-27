@@ -23,7 +23,7 @@ pub struct ImportedBackground {
     pub id: i64,
     pub name: String,
     pub file: String,
-    /// "video" or "image"
+    /// "video", "image" or "web"
     pub kind: String,
 }
 
