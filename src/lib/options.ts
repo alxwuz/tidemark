@@ -24,14 +24,17 @@ const plain = (text: unknown, fallback: string) => {
   if (s === 'ui_browse_properties_scheme_color') return 'Main colour';
   // Names from Wallpaper Engine's own dictionary, which is not included.
   if (/^ui_\w+$/.test(s)) return s.replace(/^ui_(browse|editor)?_?(properties_)?/, '').replace(/_/g, ' ');
-  return s || fallback;
+  // Makers draw lines around their headings with dashes and brackets.
+  return s.replace(/^[\s\-–—=_*~|[\]•·]{3,}/, '').replace(/[\s\-–—=_*~|[\]•·]{3,}$|\s*\]$/, '').trim() || (/^[^\p{L}\p{N}]*$/u.test(s) ? '' : s) || fallback;
 };
 
 export function readOptions(raw: Raw | null): Option[] {
   const list = Object.entries(raw ?? {}).flatMap(([name, p]) => {
     if (!p || typeof p !== 'object') return [];
     const kind = String(p.type ?? '').toLowerCase();
-    const type = kind === 'text' || kind === 'group' ? 'heading' : kind;
+    // Some use an empty text box as a heading too.
+    const heading = kind === 'text' || kind === 'group' || (kind === 'textinput' && !p.value && /^\W{3,}/.test(String(p.text ?? '')));
+    const type = heading ? 'heading' : kind;
     if (!['bool', 'slider', 'combo', 'color', 'textinput', 'heading'].includes(type)) return [];
     const label = plain(p.text, type === 'heading' ? '' : name);
     if (type === 'heading' && !label) return [];

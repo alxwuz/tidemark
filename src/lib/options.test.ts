@@ -32,6 +32,20 @@ test('reads, cleans and sorts options', () => {
   expect(list[1].choices[1]).toEqual({ value: '7', name: 'Night' });
 });
 
+test('headings lose their dashes', () => {
+  const list = readOptions({
+    a: { type: 'text', text: '------------------- [ 1 ▪ Display Mode ]', order: 1 },
+    b: { type: 'textinput', text: '-----------Other Settings----', value: '', order: 2 },
+    c: { type: 'text', text: '-----------', order: 3 },
+    d: { type: 'textinput', text: 'Your name', value: '', order: 4 },
+  });
+  expect(list.map((o) => [o.type, o.label])).toEqual([
+    ['heading', '1 ▪ Display Mode'],
+    ['heading', 'Other Settings'],
+    ['textinput', 'Your name'],
+  ]);
+});
+
 test('colours go to the picker and back', () => {
   expect(toHex('1 0.5 0')).toBe('#ff8000');
   expect(toHex(fromPicker('#3366cc'))).toBe('#3366cc');

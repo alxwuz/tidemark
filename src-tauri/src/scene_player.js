@@ -30,6 +30,8 @@
     get timeOfDay() { const d = new Date(); return (d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds()) / 86400; },
     get runtime() { return time; },
     frametime: 1 / 60, userProperties: {}, canvasSize: { x: SCENE.width, y: SCENE.height },
+    setTimeout: (f, ms = 0) => { const id = setTimeout(f, ms); return () => clearTimeout(id); },
+    setInterval: (f, ms = 0) => { const id = setInterval(f, Math.max(ms, 16)); return () => clearInterval(id); },
     isDesktopDevice: () => true, isMobileDevice: () => false, isWallpaper: () => true, isScreensaver: () => false, isRunningInEditor: () => false,
     registerAudioBuffers: (n) => ({ left: Array(n).fill(0), right: Array(n).fill(0), average: Array(n).fill(0) }),
   };
@@ -52,18 +54,27 @@
   function handle(layer) {
     if (!layer) return null;
     if (!handles.has(layer)) {
-      const h = { name: layer.name ?? '', getParent: () => handle(byId.get(layer.parent)), play() {}, pause() {}, stop() {} };
+      const h = { name: layer.name ?? '', id: layer.id, getParent: () => handle(byId.get(layer.parent)), getChildren: () => SCENE.layers.filter((l) => l.parent === layer.id).map(handle), play() {}, pause() {}, stop() {}, isPlaying: () => true };
+      // A value that a script or setting works out keeps doing so after another script sets it.
+      const put = (key, v) => { if (layer[key]?.script) layer[key].value = v; else layer[key] = v; };
       for (const key of ['origin', 'scale', 'angles']) {
-        Object.defineProperty(h, key, { get: () => new Vec(...vector(layer[key], 3, key === 'scale' ? [1, 1, 1] : [0, 0, 0])), set: (v) => { layer[key] = String(v); } });
+        Object.defineProperty(h, key, { get: () => new Vec(...vector(layer[key], 3, key === 'scale' ? [1, 1, 1] : [0, 0, 0])), set: (v) => put(key, String(v)) });
       }
       for (const [key, fallback] of [['visible', true], ['alpha', 1], ['text', ''], ['color', '1 1 1']]) {
-        Object.defineProperty(h, key, { get: () => read(layer[key], fallback), set: (v) => { layer[key] = v; } });
+        Object.defineProperty(h, key, { get: () => read(layer[key], fallback), set: (v) => put(key, v) });
       }
       handles.set(layer, h);
     }
     return handles.get(layer);
   }
-  const scene = { getLayer: (name) => handle(SCENE.layers.find((l) => l.name === name || l.id === name)), enumerateLayers: () => SCENE.layers.map(handle) };
+  const scene = {
+    // By place in the list, or by name.
+    getLayer: (which) => handle(typeof which === 'number' ? SCENE.layers[which] : SCENE.layers.find((l) => l.name === which)),
+    getLayerByID: (id) => handle(byId.get(Number(id))),
+    getLayerCount: () => SCENE.layers.length,
+    getLayerIndex: (which) => SCENE.layers.findIndex((l) => l.name === which || handles.get(l) === which),
+    enumerateLayers: () => SCENE.layers.map(handle),
+  };
   const sharedState = {};
   let owner = null;
 
@@ -81,29 +92,53 @@
   };
 
   // Scripts belong to the wallpaper. This page is sandboxed, so they stay in here.
-  const scripts = new WeakMap();
+  const scripts = new Map();
+  let frameNumber = 0;
+  const loose = (value) => (typeof value === 'string' && /^\s*-?[\d.]+(\s+-?[\d.]+)+\s*$/.test(value) ? new Vec(value) : value);
   function run(source, value) {
     let s = scripts.get(source);
     if (!s) {
-      s = { update: null };
+      s = { update: null, change: null, layer: owner, busy: true, frame: -1, value };
       scripts.set(source, s);
       try {
         const code = source.script.replace(/^\s*import\s.*$/gm, '').replace(/\bexport\s+(default\s+)?/g, '');
+        const names = ['update', 'init', 'applyUserProperties'];
         const made = new Function('engine', 'WEMath', 'createScriptProperties', 'Vec2', 'Vec3', 'shared', 'thisLayer', 'thisScene', 'thisObject', 'input', 'console',
-          `${code}\n;return { update: typeof update === 'function' ? update : null, init: typeof init === 'function' ? init : null };`,
-        )(engine, WEMath, scriptSettings(source.scriptproperties), Vec, Vec, sharedState, handle(owner) ?? {}, scene, handle(owner) ?? {}, input, { log() {}, error() {} });
+          `${code}\n;return { ${names.map((n) => `${n}: typeof ${n} === 'function' ? ${n} : null`).join(', ')} };`,
+        )(engine, WEMath, scriptSettings(source.scriptproperties), Vec, Vec, sharedState, handle(owner) ?? {}, scene, handle(owner) ?? {}, input, { log() {}, error() {}, warn() {} });
+        if (made.init) value = made.init(loose(value)) ?? value;
+        s.value = value;
         s.update = made.update;
-        if (made.init) value = made.init(typeof value === 'string' && value.includes(' ') ? new Vec(value) : value) ?? value;
+        s.change = made.applyUserProperties;
+        s.change?.(Object.assign({}, settings));
       } catch { /* The plain value is used instead. */ }
+      s.busy = false;
     }
-    if (!s.update) return value;
+    // Once a frame is enough, and a script that looks at its own value must not start itself again.
+    if (!s.update) return s.value ?? value;
+    if (s.busy || s.frame === frameNumber) return s.value;
+    s.frame = frameNumber;
+    s.busy = true;
     try {
-      const wasVector = typeof value === 'string' && value.includes(' ');
-      return s.update(wasVector ? new Vec(value) : value) ?? value;
+      s.value = s.update(loose(value)) ?? value;
     } catch {
       s.update = null;
-      return value;
+      s.value = value;
     }
+    s.busy = false;
+    return s.value;
+  }
+  /** Tells every script which of the wallpaper's settings changed. */
+  function tellScripts(changed) {
+    for (const s of scripts.values()) {
+      try { s.change?.(changed); } catch { s.change = null; }
+    }
+  }
+  /** Runs something on behalf of a layer, so its scripts know which one they belong to. */
+  function as(layer, what) {
+    const before = owner;
+    owner = layer;
+    try { return what(); } finally { owner = before; }
   }
 
   function animate({ options, relative, ...channels }, value) {
@@ -1134,7 +1169,9 @@
   }
 
   function drawLayer(layer, depth = 0) {
-    owner = layer;
+    return as(layer, () => drawOwned(layer, depth));
+  }
+  function drawOwned(layer, depth) {
     let source = layer.solid ? white : layer.words ? words(layer).texture : picture(layer.texture);
     let made = null;
     if (layer.compose) {
@@ -1161,9 +1198,8 @@
 
   /** Where a layer sits, with its parents applied: turn and scale, then move. */
   function transform(layer, depth = 0) {
-    const [x, y] = vector(layer.origin, 3, [0, 0, 0]);
-    const [sx, sy] = vector(layer.scale, 3, [1, 1, 1]);
-    const a = vector(layer.angles, 3, [0, 0, 0])[2], c = Math.cos(a), s = Math.sin(a);
+    const [[x, y], [sx, sy], [, , a]] = as(layer, () => [vector(layer.origin, 3, [0, 0, 0]), vector(layer.scale, 3, [1, 1, 1]), vector(layer.angles, 3, [0, 0, 0])]);
+    const c = Math.cos(a), s = Math.sin(a);
     const own = [c * sx, -s * sy, s * sx, c * sy, x, y];
     const parent = byId.get(layer.parent);
     if (!parent || depth > 16) return own;
@@ -1174,9 +1210,12 @@
       p[0] * x + p[1] * y + p[4], p[2] * x + p[3] * y + p[5],
     ];
   }
-  const visible = (layer, depth = 0) => shown(layer.visible) && (depth > 16 || !byId.has(layer.parent) || visible(byId.get(layer.parent), depth + 1));
+  const visible = (layer, depth = 0) => as(layer, () => shown(layer.visible)) && (depth > 16 || !byId.has(layer.parent) || visible(byId.get(layer.parent), depth + 1));
 
   function render() {
+    frameNumber++;
+    // Some scripts on one layer decide what the others show, so all of those go first.
+    for (const layer of SCENE.layers) if (layer.visible?.script) as(layer, () => read(layer.visible, true));
     let picture = borrow(canvas.width, canvas.height);
     gl.bindFramebuffer(gl.FRAMEBUFFER, picture.buffer);
     gl.clearColor(...vector(SCENE.clear, 3, [0, 0, 0]), 1);
@@ -1265,8 +1304,10 @@
   window.wallpaperPropertyListener = {
     setPaused(paused) { sounds(paused); },
     applyUserProperties(all) {
-      for (const [name, p] of Object.entries(all ?? {})) if (p && 'value' in p) settings[name] = p.value;
+      const changed = {};
+      for (const [name, p] of Object.entries(all ?? {})) if (p && 'value' in p) changed[name] = settings[name] = p.value;
       engine.userProperties = settings;
+      tellScripts(changed);
     },
   };
   white = texture(1, 1, new Uint8Array([255, 255, 255, 255]));
