@@ -59,7 +59,7 @@ pub struct Timer {
     /// Only meaningful while idle or paused.
     left_ms: i64,
     started_at: i64,
-    /// Focus sessions completed since the last long break.
+    /// Focus rounds finished or skipped since the last long break.
     pub done_in_cycle: u32,
 }
 
@@ -128,7 +128,8 @@ impl Timer {
         self.enter(self.phase, plan);
     }
 
-    /// Moves on to the next session. A skipped focus does not count as a round.
+    /// Moves on to the next session. A skipped focus still uses up its round, so
+    /// skipping always gets to the long break. It is never counted as completed.
     pub fn skip(&mut self, now: i64, plan: &Plan) -> Option<Ended> {
         let ended = (self.status != Status::Idle).then(|| Ended {
             phase: self.phase,
@@ -138,7 +139,7 @@ impl Timer {
             completed: false,
         });
         let was_running = self.status == Status::Running;
-        self.advance(false, plan);
+        self.advance(plan);
         if was_running && self.auto(plan) {
             self.start(now);
         }
@@ -158,7 +159,7 @@ impl Timer {
             active_ms: self.duration_ms,
             completed: true,
         };
-        self.advance(true, plan);
+        self.advance(plan);
         if self.auto(plan) {
             self.start(now);
         }
@@ -187,13 +188,11 @@ impl Timer {
         }
     }
 
-    fn advance(&mut self, completed: bool, plan: &Plan) {
+    fn advance(&mut self, plan: &Plan) {
         let next = match self.phase {
             Phase::Focus => {
-                if completed {
-                    self.done_in_cycle += 1;
-                }
-                if completed && self.done_in_cycle >= plan.rounds.max(1) {
+                self.done_in_cycle += 1;
+                if self.done_in_cycle >= plan.rounds.max(1) {
                     Phase::LongBreak
                 } else {
                     Phase::ShortBreak
@@ -324,14 +323,28 @@ mod tests {
     }
 
     #[test]
-    fn skipped_focus_is_not_completed_and_not_a_round() {
+    fn skipped_focus_uses_its_round_but_is_not_completed() {
         let p = plan();
         let mut t = Timer::new(&p);
         t.start(T0);
         let e = t.skip(T0 + 10 * MIN, &p).unwrap();
         assert!(!e.completed);
         assert_eq!(e.active_ms, 10 * MIN);
-        assert_eq!((t.phase, t.done_in_cycle), (Phase::ShortBreak, 0));
+        assert_eq!((t.phase, t.done_in_cycle), (Phase::ShortBreak, 1));
+    }
+
+    #[test]
+    fn skipping_over_and_over_goes_through_the_whole_cycle() {
+        let p = plan();
+        let mut t = Timer::new(&p);
+        for _ in 0..2 {
+            for round in 1..=4 {
+                assert_eq!((t.phase, t.round(4)), (Phase::Focus, round));
+                t.skip(T0, &p);
+                assert_eq!(t.phase, if round == 4 { Phase::LongBreak } else { Phase::ShortBreak });
+                t.skip(T0, &p);
+            }
+        }
     }
 
     #[test]

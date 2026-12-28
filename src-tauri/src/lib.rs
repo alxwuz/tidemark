@@ -63,7 +63,7 @@ pub struct Snapshot {
     ends_at: Option<i64>,
     round: u32,
     rounds: u32,
-    /// Rounds finished since the last long break.
+    /// Rounds finished or skipped since the last long break.
     done: u32,
     active_task: Option<i64>,
 }
