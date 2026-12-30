@@ -22,6 +22,8 @@ Package {
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
         Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
         Dep { name: "zip", source: .Blood }
+        Dep { name: "lz4", source: .Blood }
+        Dep { name: "image", source: .Blood }
     ]
     grants: [
         Grant { via: ["sql.sqlite", "bsqlite"], source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }

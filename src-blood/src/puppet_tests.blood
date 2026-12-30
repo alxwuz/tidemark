@@ -1,0 +1,45 @@
+namespace tidemark.puppet
+
+/// A square on one bone that slides, laid out as the format is understood.
+fn sample() -> Vec<u8> {
+    let d = std.bytes.Bytes.new()
+    d.push_str("MDLV0013\0")
+    for v in [0u32, 1, 1] { d.push_u32_le(v) }
+    d.push_str("materials/a.json\0")
+    d.push_u32_le(0); d.push_u32_le(0x0180_0009); d.push_u32_le(52 * 4)
+    for p in [(-1.0f32, 1.0f32), (1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
+        for v in [p.0 * 50.0, p.1 * 50.0, 0.0] { d.push_u32_le(v.to_bits()) }
+        for _ in 0..4 { d.push_u32_le(0) }
+        for v in [1.0f32, 0.0, 0.0, 0.0, (p.0 + 1.0) / 2.0, (1.0 - p.1) / 2.0] { d.push_u32_le(v.to_bits()) }
+    }
+    d.push_u32_le(12)
+    for i in [0u16, 1, 2, 0, 2, 3] { d.push_u16_le(i) }
+    d.push_str("MDLS0002\0")
+    d.push_u32_le(0); d.push_u32_le(1)
+    d.push_str("root\0")
+    d.push_u32_le(0); d.push_u32_le(0xffff_ffff); d.push_u32_le(64)
+    for i in 0..16 { d.push_u32_le(if i % 5 == 0 { 1.0f32.to_bits() } else { 0 }) }
+    d.push_byte(0)
+    d.push_str("MDLA0001\0")
+    for v in [0u32, 1, 7, 0] { d.push_u32_le(v) }
+    d.push_str("slide\0loop\0")
+    d.push_u32_le(30.0f32.to_bits())
+    for v in [2u32, 0, 1, 0, 72] { d.push_u32_le(v) }
+    for x in [0.0f32, 10.0] {
+        for v in [x, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0] { d.push_u32_le(v.to_bits()) }
+    }
+    std.bytes.Bytes.into_vec(move d)
+}
+
+test "reads mesh, bones and animation" {
+    let .Some(p) = read(sample()) else { assert false; return }
+    assert p.corners == [0, 1, 2, 0, 2, 3]
+    assert p.bones[0].parent == -1
+    assert p.animations[0].id == 7
+    assert p.animations[0].tracks[0][1][0] == 10.0
+}
+
+test "cut off files never crash" {
+    let d = sample()
+    for n in 0..d.len() { let _ = read(d[..n]) }
+}

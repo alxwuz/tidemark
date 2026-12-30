@@ -519,8 +519,8 @@ fn start(home: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Net,
     defer std.sys.Net.close_quiet(move listener)
     let setup = tidemark.server.Setup {
         port: std.sys.Net.local_port(listener)?, app: tidemark.jobs.random_name(16)?, web: tidemark.jobs.random_name(16)?
-        media: media.clone(), player: std.sys.Fs.read_text(std.path.join(engine, "player.html"))?
-        bridge: std.sys.Fs.read_text(std.path.join(engine, "wallpaper_bridge.js"))?, scene: ""
+        media: media.clone(), player: read(engine, "player.html")?
+        bridge: read(engine, "wallpaper_bridge.js")?, scene: "${read(engine, "scene_shaders.js")?}\n${read(engine, "scene_particles.js")?}\n${read(engine, "scene_player.js")?}"
     }
     let steam = tidemark.wallpaper.steam_folder() ?? ""
     let files = std.sync.Shared.new_mutex<Map<i64, str>>(Map.new())
@@ -528,7 +528,7 @@ fn start(home: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Net,
     scope {
         let forks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..SERVERS { forks.push_linear(fork { tidemark.server.work(listener, setup, files) }) }
-        forks.push_linear(fork { tidemark.jobs.work(todo, media, engine) })
+        forks.push_linear(fork { tidemark.jobs.work(todo, media) })
         forks.push_linear(fork { brain(dir, media, steam, setup, key, files, todo) })
         // Leaves only by ending the app, once the timer is saved.
         tidemark.shell.Shell.run()
@@ -536,6 +536,10 @@ fn start(home: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Net,
     }
     std.sync.Channel.release(move todo)
     std.sync.Shared.release_mutex(move files)
+}
+
+fn read(folder: str, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(std.path.join(folder, name))?
 }
 
 /// The thread that owns the timer and the database.

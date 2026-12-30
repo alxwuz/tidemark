@@ -1,0 +1,25 @@
+namespace tidemark.texture
+
+test "unpacks dxt1" {
+    // Pure red and pure blue, with the first pixel blue and the rest red.
+    let block = [0u8, 0xf8, 0x1f, 0x00, 1, 0, 0, 0]
+    let .Some(out) = blocks(block, 4, 4, .Dxt1) else { assert false; return }
+    assert out[..8] == [0u8, 0, 255, 255, 255, 0, 0, 255]
+    assert blocks(block, 8, 8, .Dxt1).is_none()
+}
+
+test "unpacks bc7 at odd sizes" {
+    // Mode 5 with both ends at full red and full alpha, so every pixel is red.
+    let low: u64 = (1u64 << 5) | (0x7fu64 << 8) | (0x7fu64 << 15) | (0xffu64 << 50) | (0x3fu64 << 58)
+    let d = std.bytes.Bytes.new()
+    for _ in 0..4 { d.push_u64_le(low); d.push_u64_le(3) }
+    let .Some(out) = bc7(d.view_of(), 6, 5) else { assert false; return }
+    assert out.len() == 6 * 5 * 4
+    for i in 0..30u64 { assert out[i * 4] == 255 && out[i * 4 + 1] == 0 && out[i * 4 + 2] == 0 && out[i * 4 + 3] == 255 }
+    assert bc7([0u8; 16], 8, 8).is_none()
+}
+
+test "damaged pictures are refused, not crashed on" {
+    assert decode(std.bytes.of_str("TEXV0005\0TEXI0001\0\0\0")).is_none()
+    assert decode(std.bytes.of_str("")).is_none()
+}

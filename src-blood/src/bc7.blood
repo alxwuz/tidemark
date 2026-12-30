@@ -1,0 +1,136 @@
+//! BC7, the newer block compression of some recent wallpapers. Each 16 bytes
+//! hold 4 by 4 pixels in one of eight modes. The steps follow the public format:
+//! https://learn.microsoft.com/windows/win32/direct3d11/bc7-format-mode-reference
+namespace tidemark.bc7
+
+/// Which part of a split block each pixel belongs to. The letters a, b and c are
+/// 0, 1 and 2 for a pixel whose weight is stored with one bit less.
+const TWO: [str; 64] = [
+    "a01100110011001b", "a00100010001000b", "a11101110111011b", "a00100110011011b"
+    "a00000010001001b", "a01101110111111b", "a00100110111111b", "a00000010011011b"
+    "a00000000001001b", "a01101111111111b", "a00000010111111b", "a00000000001011b"
+    "a00101111111111b", "a00000001111111b", "a00011111111111b", "a00000000000111b"
+    "a00010001110111b", "a1b1000100000000", "a0000000b0001110", "a1b1001100010000"
+    "a0b1000100000000", "a0001000b1001110", "a0000000b0001100", "a11100110011000b"
+    "a0b1000100010000", "a0001000b0001100", "a1b0011001100110", "a0b1011001101100"
+    "a0010111b1101000", "a0001111b1110000", "a1b1000110001110", "a0b1100110011100"
+    "a10101010101010b", "a00011110000111b", "a10110b001011010", "a0110011b1001100"
+    "a0b1110000111100", "a1010101b0101010", "a11010010110100b", "a10110101010010b"
+    "a1b1001111001110", "a0010011b1001000", "a0b1001001001100", "a0b1101111011100"
+    "a1b0100110010110", "a01111001100001b", "a11001101001100b", "a00001b001100000"
+    "a10011b001000000", "a0b0011100100000", "a00000b001110010", "a0000100b1100100"
+    "a11011001001001b", "a01101101100100b", "a1b0001110011100", "a0b1100111000110"
+    "a11011001100100b", "a11000110011100b", "a11111101000000b", "a00110001110011b"
+    "a00011110011001b", "a0b1001111110000", "a0b0001011101110", "a10001000111011b"
+]
+
+const THREE: [str; 64] = [
+    "a01b00110221222c", "a00b0011c2112221", "a0002001c211221b", "a22c00220011011b"
+    "a0000000b122112c", "a01b00110022002c", "a02c00221111111b", "a0110011c211221b"
+    "a0000000b111222c", "a0001111b111222c", "a00011b12222222c", "a01200b20012001c"
+    "a11201b20112011c", "a1220b220122012c", "a01b01121122122c", "a01b2001c2002220"
+    "a00b00110112112c", "a11b0011c0012200", "a0001122b122112c", "a02c00220022111b"
+    "a11b01110222022c", "a00b0001c2212221", "a00000b10122012c", "a0001100c2b02210"
+    "a12c0b2200110000", "a0120012b122222c", "a11012c1b2210110", "a00001b012c11221"
+    "a0221102b102002c", "a1100b102002222c", "a011012201c2001b", "a0002000c211222b"
+    "a0000002b122122c", "a22c00220012001b", "a01b00120022022c", "a1200b2001c00120"
+    "a00011b122c20000", "a1201201c0b20120", "a1202012bc010120", "a011220011c2001b"
+    "a01111c22200001b", "a10b01012222222c", "a0000000c121212b", "a0221b220022112c"
+    "a02c00110022001b", "a22012c10220122b", "a10122c22222010b", "a0002121c121212b"
+    "a10b01010101222c", "a22c01110222011b", "a0021b120002111c", "a0002b122112211c"
+    "a2220b110111022c", "a0021112b112000c", "a1100b100110222c", "a000000021b2211c"
+    "a1100b102222222c", "a022001100b1002c", "a0221122b122002c", "a000000000002b1c"
+    "a00c00010002000b", "a22212220222b22c", "a10b22222222222c", "a11b2011c2012220"
+]
+
+const COLOR_BITS: [u32; 8] = [4, 6, 5, 7, 5, 7, 7, 5]
+const ALPHA_BITS: [u32; 8] = [0, 0, 0, 0, 6, 8, 7, 5]
+const HAS_LAST_BIT: [bool; 8] = [true, true, false, true, false, false, true, true]
+const WEIGHTS2: [u32; 4] = [0, 21, 43, 64]
+const WEIGHTS3: [u32; 8] = [0, 9, 18, 27, 37, 46, 55, 64]
+const WEIGHTS4: [u32; 16] = [0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64]
+
+struct Bits { low: u64, high: u64 }
+
+fn Bits.take(mut b: Bits, n: u32) -> u32 {
+    if n == 0 { return 0 }
+    let v = (b.low & ((1u64 << n) - 1)).to_u32()
+    b.low = (b.low >> n) | (b.high << (64 - n))
+    b.high = b.high >> n
+    v
+}
+
+fn weight(bits: u32, i: u32) -> u32 {
+    let i = i.to_u64()
+    if bits == 2 { WEIGHTS2[i] } else if bits == 3 { WEIGHTS3[i] } else { WEIGHTS4[i] }
+}
+
+fn mix(a: u32, b: u32, w: u32) -> u8 { ((a * (64 - w) + b * w + 32) >> 6).to_u8() }
+
+/// Stretches a number of `bits` bits over a whole byte.
+fn widen(v: u32, bits: u32) -> u32 {
+    let v = (v << (8 - bits)) & 255
+    v | (v >> bits)
+}
+
+/// Unpacks one block into 64 bytes of RGBA.
+pub fn unpack(low: u64, high: u64, mut out: [u8; 64]) {
+    let s = Bits { low, high }
+    let mode: u64 = 0
+    while mode < 8 && s.take(1) == 0 { mode += 1 }
+    if mode >= 8 {
+        for i in 0..64 { out[i] = 0 }
+        return
+    }
+    let split = mode < 4 || mode == 7
+    let parts: u64 = if mode == 0 || mode == 2 { 3 } else if split { 2 } else { 1 }
+    let which: u64 = if split { s.take(if mode == 0 { 4 } else { 6 }).to_u64() } else { 0 }
+    let swap = if mode == 4 || mode == 5 { s.take(2).to_u64() } else { 0 }
+    let turned = mode == 4 && s.take(1) == 1
+    let ends = parts * 2
+
+    // Six ends of four colours each.
+    let e = [0u32; 24]
+    for c in 0..3u64 { for i in 0..ends { e[i * 4 + c] = s.take(COLOR_BITS[mode]) } }
+    for i in 0..ends { e[i * 4 + 3] = s.take(ALPHA_BITS[mode]) }
+    let extra: u32 = 0
+    if HAS_LAST_BIT[mode] {
+        extra = 1
+        // Mode 1 shares one between both ends of a part.
+        let last: u32 = 0
+        for i in 0..ends {
+            if mode != 1 || i % 2 == 0 { last = s.take(1) }
+            for c in 0..4u64 { e[i * 4 + c] = (e[i * 4 + c] << 1) | last }
+        }
+    }
+    for i in 0..ends {
+        for c in 0..3u64 { e[i * 4 + c] = widen(e[i * 4 + c], COLOR_BITS[mode] + extra) }
+        e[i * 4 + 3] = if ALPHA_BITS[mode] == 0 { 255 } else { widen(e[i * 4 + 3], ALPHA_BITS[mode] + extra) }
+    }
+
+    let bits: u32 = if mode < 2 { 3 } else if mode == 6 { 4 } else { 2 }
+    let bits2: u32 = if mode == 4 { 3 } else if mode == 5 { 2 } else { 0 }
+    let first = [0u32; 16]
+    let part = [0u64; 16]
+    for i in 0..16u64 {
+        let short = i == 0
+        if parts > 1 {
+            let letter = std.text.byte(if parts == 2 { TWO[which] } else { THREE[which] }, i)
+            short = letter >= 97
+            part[i] = (letter - (if short { 97u8 } else { 48u8 })).to_u64()
+        }
+        first[i] = s.take(if short { bits - 1 } else { bits })
+    }
+    for i in 0..16u64 {
+        let color = weight(bits, first[i])
+        let alpha = color
+        if bits2 > 0 {
+            alpha = weight(bits2, s.take(if i == 0 { bits2 - 1 } else { bits2 }))
+            if turned { let t = color; color = alpha; alpha = t }
+        }
+        let a = part[i] * 8
+        for c in 0..4u64 { out[i * 4 + c] = mix(e[a + c], e[a + 4 + c], if c == 3 { alpha } else { color }) }
+        // Some blocks keep a colour where alpha would be.
+        if swap > 0 { let t = out[i * 4 + 3]; out[i * 4 + 3] = out[i * 4 + swap - 1]; out[i * 4 + swap - 1] = t }
+    }
+}

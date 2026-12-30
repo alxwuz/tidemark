@@ -1,0 +1,47 @@
+//! Reads little-endian values and never runs past the end.
+namespace tidemark.reader
+
+/// Where the reading has got to. The bytes themselves are passed to each call.
+pub struct Reader { pub at: u64 }
+
+/// Moves over `n` bytes and says where they start.
+pub fn Reader.skip(mut r: Reader, data: [u8], n: u64) -> Option<u64> {
+    if n > data.len() || r.at > data.len() - n { return .None }
+    let from = r.at
+    r.at += n
+    .Some(from)
+}
+
+pub fn Reader.int(mut r: Reader, data: [u8]) -> Option<i32> {
+    let i = r.skip(data, 4)?
+    let v = data[i].to_u32() | (data[i + 1].to_u32() << 8) | (data[i + 2].to_u32() << 16) | (data[i + 3].to_u32() << 24)
+    .Some(v.to_i32())
+}
+
+/// A length or a place, so never less than zero.
+pub fn Reader.size(mut r: Reader, data: [u8]) -> Option<u64> {
+    let v = r.int(data)?
+    if v < 0 { .None } else { .Some(v.to_u64()) }
+}
+
+pub fn Reader.float(mut r: Reader, data: [u8]) -> Option<f32> { .Some(std.f32.from_bits(r.int(data)?.to_u32())) }
+
+/// Text with its length in front.
+pub fn Reader.text(mut r: Reader, data: [u8]) -> Option<str> {
+    let n = r.size(data)?
+    let i = r.skip(data, n)?
+    (try std.text.from_utf8_slice(data[i..i + n])).ok()
+}
+
+/// Text that ends with a zero byte, at most `most` bytes long.
+pub fn Reader.until_zero(mut r: Reader, data: [u8], most: u64) -> Option<str> {
+    let from = r.at
+    for i in 0..most {
+        if from + i >= data.len() { return .None }
+        if data[from + i] == 0 {
+            r.at = from + i + 1
+            return .Some(std.text.from_utf8_lossy(data[from..from + i]))
+        }
+    }
+    .None
+}

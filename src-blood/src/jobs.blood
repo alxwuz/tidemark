@@ -39,7 +39,7 @@ pub fn random_name(bytes: u64) -> str needs { std.sys.Random } fails { Said } {
 /// Unpacked zips live here until the next one, or the next launch.
 pub fn unpack_dir(media: str) -> str { std.path.join(std.path.parent(media) ?? media, "unpacked") }
 
-pub fn work(todo: std.sync.Channel<Job>, media: str, engine: str)
+pub fn work(todo: std.sync.Channel<Job>, media: str)
     needs { tidemark.shell.Shell, std.sys.Fs, std.sys.Random, std.tasks.Tasks }
 {
     while true {
@@ -68,7 +68,7 @@ pub fn work(todo: std.sync.Channel<Job>, media: str, engine: str)
                 }
             }
             .Add { project, assets } => {
-                match try add(project, assets, media, engine) {
+                match try add(project, assets, media) {
                     .Ok(f) => done.fresh.push(f)
                     .Err(e) => { done.problem = .Some(e.text) }
                 }
@@ -101,7 +101,7 @@ fn copy(path: str, name: str, ext: str, kind: str, media: str) -> Fresh needs { 
     Fresh { name: name.clone(), file, kind: kind.clone() }
 }
 
-fn add(p: tidemark.wallpaper.Project, assets: Option<str>, media: str, engine: str) -> Fresh
+fn add(p: tidemark.wallpaper.Project, assets: Option<str>, media: str) -> Fresh
     needs { std.sys.Fs, std.sys.Random } fails { Said }
 {
     let .Some(kind) = p.kind else { fail Said { text: p.problem.clone() ?? "This wallpaper can't be added." } }
@@ -113,7 +113,7 @@ fn add(p: tidemark.wallpaper.Project, assets: Option<str>, media: str, engine: s
     let name = random_name(8)?
     let dest = std.path.join(media, name)
     if kind == .Scene {
-        tidemark.scene.convert(p.folder, p.entry, dest, assets, engine) catch {
+        tidemark.scene.convert(p.folder, p.entry, dest, assets) catch {
             Said { text } => {
                 std.sys.Fs.remove_tree(dest) ?? ()
                 fail Said { text: "\"${p.title}\" could not be added. $text" }

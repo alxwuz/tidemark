@@ -94,6 +94,11 @@ static void on_test(WebKitWebContext *c, WebKitAutomationSession *s, gpointer d)
     g_signal_connect(s, "create-web-view::window", G_CALLBACK(on_test_view), NULL);
 }
 
+static void on_page_close(WebKitWebView *v, gpointer d) {
+    (void)v, (void)d;
+    tide_tell('q', NULL, 0);
+}
+
 static void on_activate(GApplication *a, gpointer d) {
     (void)a, (void)d;
     gtk_window_present(GTK_WINDOW(window));
@@ -149,6 +154,8 @@ int32_t tide_open(const uint8_t *ui, size_t ui_len, const uint8_t *data, size_t 
     GdkRGBA sea = {0x0d / 255.0, 0x22 / 255.0, 0x26 / 255.0, 1};
     webkit_web_view_set_background_color(view, &sea);
     g_signal_connect(view, "decide-policy", G_CALLBACK(on_policy), NULL);
+
+    g_signal_connect(view, "close", G_CALLBACK(on_page_close), NULL);
 
     window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_window_set_title(GTK_WINDOW(window), "Tidemark");

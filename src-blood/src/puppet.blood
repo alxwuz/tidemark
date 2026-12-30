@@ -1,0 +1,173 @@
+//! Reads the mesh, bones and animations of a moving character (.mdl).
+//!
+//! The format is not documented. So nothing is trusted: the mesh is found by
+//! checking that its numbers fit together, and if any part does not, the
+//! character is simply shown as a still picture.
+namespace tidemark.puppet
+
+const MOST_BONES: u64 = 1024
+
+fn floats(mut r: tidemark.reader.Reader, data: [u8], n: u64, mut out: Vec<f32>) -> Option<()> {
+    for _ in 0..n {
+        let v = r.float(data)?
+        if !v.is_finite() || v.abs() >= 10_000_000.0 { return .None }
+        out.push(v)
+    }
+    .Some(())
+}
+
+fn find(data: [u8], tag: str, from: u64) -> Option<u64> {
+    let t = std.bytes.of_str(tag)
+    if data.len() < t.len() { return .None }
+    for i in from..data.len() - t.len() + 1 {
+        if data[i] == t[0] && data[i + 1] == t[1] && data[i + 2] == t[2] && data[i + 3] == t[3] { return .Some(i) }
+    }
+    .None
+}
+
+@derive(std.Json)
+struct Bone { parent: i32, at: Vec<f32> }
+
+@derive(std.Json)
+struct Animation { id: i32, name: str, mode: str, fps: f32, tracks: Vec<Vec<Vec<f32>>> }
+
+@derive(std.Json)
+pub struct Puppet {
+    places: Vec<f32>
+    links: Vec<u64>
+    weights: Vec<f32>
+    uvs: Vec<f32>
+    corners: Vec<u64>
+    bones: Vec<Bone>
+    animations: Vec<Animation>
+}
+
+pub fn read(data: [u8]) -> Option<Puppet> {
+    if find(data, "MDLV", 0) != .Some(0) { return .None }
+    let skeleton = find(data, "MDLS", 0)?
+    let p = find_mesh(data[..skeleton])?
+    p.bones = read_bones(data, skeleton)?
+    for l in p.links { if l >= p.bones.len() { return .None } }
+    if find(data, "MDLA", skeleton) is .Some(at) { p.animations = read_animations(data, at, p.bones.len()) }
+    .Some(p)
+}
+
+/// Looks for "size, vertices, size, triangles" where every number makes sense.
+fn find_mesh(data: [u8]) -> Option<Puppet> {
+    let r = tidemark.reader.Reader { at: 9 }
+    let _ = r.skip(data, 12)?
+    let _ = r.until_zero(data, 4096)?
+    for at in r.at..r.at + 160 {
+        if mesh_at(data, at, 52, 0) is .Some(m) { return .Some(m) }
+        if mesh_at(data, at, 80, 28) is .Some(m) { return .Some(m) }
+    }
+    .None
+}
+
+fn mesh_at(data: [u8], at: u64, stride: u64, gap: u64) -> Option<Puppet> {
+    let r = tidemark.reader.Reader { at }
+    let bytes = r.size(data)?
+    let count = bytes / stride
+    if bytes % stride != 0 || count < 3 || count > 65_535 { return .None }
+    let tail = tidemark.reader.Reader { at: r.at + bytes }
+    let len = tail.size(data)?
+    if len == 0 || len % 6 != 0 { return .None }
+    let from = tail.skip(data, len)?
+    let p = Puppet { places: [], links: [], weights: [], uvs: [], corners: [], bones: [], animations: [] }
+    for i in 0..len / 2 {
+        let c = data[from + i * 2].to_u64() | (data[from + i * 2 + 1].to_u64() << 8)
+        if c >= count { return .None }
+        p.corners.push(c)
+    }
+    for _ in 0..count {
+        floats(mut r, data, 3, mut p.places)?
+        let _ = r.skip(data, gap)?
+        for _ in 0..4 {
+            let bone = r.size(data)?
+            if bone >= MOST_BONES { return .None }
+            p.links.push(bone)
+        }
+        let start = p.weights.len()
+        floats(mut r, data, 4, mut p.weights)?
+        let sum: f32 = 0.0
+        for i in start..start + 4 {
+            let w = p.weights[i]
+            if w < -0.01 || w > 1.01 { return .None }
+            sum += w
+        }
+        if sum < 0.9 || sum > 1.1 { return .None }
+        floats(mut r, data, 2, mut p.uvs)?
+    }
+    .Some(p)
+}
+
+fn read_bones(data: [u8], at: u64) -> Option<Vec<Bone>> {
+    let r = tidemark.reader.Reader { at: at + 9 }
+    let _ = r.int(data)?
+    let count = r.size(data)?
+    if count < 1 || count > MOST_BONES { return .None }
+    let bones: Vec<Bone> = []
+    for _ in 0..count {
+        let _ = r.until_zero(data, 4096)?
+        let _ = r.int(data)?
+        let parent = r.int(data)?
+        if r.size(data)? != 64 { return .None }
+        let place: Vec<f32> = []
+        floats(mut r, data, 16, mut place)?
+        let _ = r.until_zero(data, 4096)?
+        bones.push(Bone { parent, at: place })
+    }
+    .Some(bones)
+}
+
+/// Keeps every animation that reads cleanly and stops at the first that does not.
+fn read_animations(data: [u8], at: u64, bones: u64) -> Vec<Animation> {
+    let r = tidemark.reader.Reader { at: at + 13 }
+    let list: Vec<Animation> = []
+    let count = r.size(data) ?? 0
+    if count > 256 { return list }
+    for _ in 0..count {
+        // Versions differ in what they leave between animations.
+        let from = r.at
+        let end: u64 = 0
+        for start in from..from + 64 {
+            let one = tidemark.reader.Reader { at: start }
+            if animation(mut one, data, bones) is .Some(a) {
+                list.push(a)
+                end = one.at
+                break
+            }
+        }
+        if end == 0 { break }
+        r.at = end
+    }
+    list
+}
+
+fn animation(mut r: tidemark.reader.Reader, data: [u8], bones: u64) -> Option<Animation> {
+    let id = r.int(data)?
+    if id <= 0 { return .None }
+    let _ = r.int(data)?
+    let name = r.until_zero(data, 4096)?
+    if name.is_empty() { name = r.until_zero(data, 4096)? }
+    let mode = r.until_zero(data, 4096)?
+    if mode != "loop" && mode != "mirror" && mode != "single" { return .None }
+    let fps = r.float(data)?
+    if !(fps >= 0.01 && fps <= 1000.0) { return .None }
+    let _ = r.skip(data, 8)?
+    if r.size(data)? != bones { return .None }
+    let tracks: Vec<Vec<Vec<f32>>> = []
+    for _ in 0..bones {
+        let _ = r.int(data)?
+        let bytes = r.size(data)?
+        if bytes % 36 != 0 || bytes > data.len() { return .None }
+        let steps: Vec<Vec<f32>> = []
+        for _ in 0..bytes / 36 {
+            let step: Vec<f32> = []
+            floats(mut r, data, 9, mut step)?
+            steps.push(step)
+        }
+        tracks.push(steps)
+    }
+    .Some(Animation { id, name, mode, fps, tracks })
+}

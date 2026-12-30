@@ -1,14 +1,446 @@
-//! Turns Wallpaper Engine scenes into web pages.
+//! Turns a Wallpaper Engine scene into a small web wallpaper.
+//!
+//! A scene is a list of picture layers with effects, packed in a .pkg file. The
+//! pictures are converted here to PNG, JPEG or MP4, and the rest is written down
+//! as plain data. scene_player.js then draws it.
 namespace tidemark.scene
 
-pub fn with_player(html: str, _player: str) -> str { html.clone() }
+const DATA: str = "<script>const SCENE = "
 
-pub fn convert(_folder: str, _entry: str, _dest: str, _assets: Option<str>, _engine: str)
-    needs { std.sys.Fs } fails { tidemark.jobs.Said }
-{
-    fail tidemark.jobs.Said { text: "Scenes are not ready yet." }
+/// Puts the current player into a converted page. Pages hold only their data,
+/// or an older player that this replaces, so updates reach every wallpaper.
+pub fn with_player(html: str, player: str) -> str {
+    let .Some(start) = (try html.find(DATA)).ok() else { return "$html" }
+    // The data is one line of JSON, so the first line end closes it.
+    let .Some(end) = (try std.text.find_from(html, ";\n", start)).ok() else { return "$html" }
+    let old = "canvas{display:block;width:100%;height:100%;object-fit:cover}</style>"
+    let new = "canvas{display:block;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .25s}</style>"
+    let head: str = html[..start].clone()
+    let top = head.replace(old, new)
+    let data: str = html[start..end + 2].clone()
+    "$top$data$player</script></body></html>"
 }
 
 pub fn is_assets(folder: str) -> bool needs { std.sys.Fs } {
-    tidemark.wallpaper.is_dir(std.path.join(folder, "materials"))
+    tidemark.wallpaper.is_dir(std.path.join(folder, "materials/particle"))
+}
+
+/// Where Wallpaper Engine keeps the pictures and effects that wallpapers share:
+/// in Steam next to the workshop, or copied beside the wallpaper by hand.
+fn find_assets(folder: str, chosen: Option<str>) -> Option<str> needs { std.sys.Fs } {
+    if chosen is .Some(c) { if is_assets(c) { return .Some(c.clone()) } }
+    let up = std.sys.Fs.resolve(folder) catch { _ => return .None }
+    for _ in 0..6 {
+        for place in ["assets", "common/wallpaper_engine/assets"] {
+            let a = std.path.join(up, place)
+            if is_assets(a) { return .Some(a) }
+        }
+        up = std.path.parent(up) catch { _ => return .None }
+    }
+    .None
+}
+
+/// A wallpaper's files, then Wallpaper Engine's own if they are on this computer.
+struct Files {
+    folder: str
+    /// The packed file and where each name is in it. Empty for a project that
+    /// was never packed, as in Wallpaper Engine's "myprojects".
+    data: Vec<u8>
+    index: Map<str, (u64, u64)>
+    assets: Option<str>
+}
+
+fn Files.open(folder: str, scene: str, assets: Option<str>) -> Files needs { std.sys.Fs } fails { tidemark.jobs.Said } {
+    let f = Files { folder: folder.clone(), data: [], index: Map.new(), assets: find_assets(folder, assets) }
+    if tidemark.wallpaper.inside(folder, tidemark.wallpaper.with_ending(scene, "pkg")) is .Some(path) {
+        f.data = std.sys.Fs.read(path) catch { _ => fail tidemark.jobs.Said { text: "The scene file can't be read." } }
+        let .Some(index) = read_index(f.data) else { fail tidemark.jobs.Said { text: "The scene file is damaged." } }
+        f.index = index
+    }
+    f
+}
+
+fn read_index(data: [u8]) -> Option<Map<str, (u64, u64)>> {
+    let r = tidemark.reader.Reader { at: 0 }
+    if !r.text(data)?.starts_with("PKGV") { return .None }
+    let count = r.size(data)?
+    let list: Vec<(str, u64, u64)> = []
+    for _ in 0..count { list.push((r.text(data)?, r.size(data)?, r.size(data)?)) }
+    let index: Map<str, (u64, u64)> = Map.new()
+    for item in list { let _ = index.insert(item.0.clone(), (r.at + item.1, item.2)) }
+    .Some(index)
+}
+
+fn Files.get(f: Files, name: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    if f.data.is_empty() {
+        if tidemark.wallpaper.inside(f.folder, name) is .Some(p) { return (try std.sys.Fs.read(p)).ok() }
+    } else if f.index.get_cloned(name) is .Some(at) {
+        if at.0 <= f.data.len() && at.1 <= f.data.len() - at.0 { return .Some(f.data[at.0..at.0 + at.1].to_vec()) }
+    }
+    if f.assets is .Some(a) {
+        if tidemark.wallpaper.inside(a, name) is .Some(p) { return (try std.sys.Fs.read(p)).ok() }
+    }
+    .None
+}
+
+fn Files.text(f: Files, name: str) -> Option<str> needs { std.sys.Fs } { (try std.text.from_utf8(f.get(name)?)).ok() }
+
+fn Files.json(f: Files, name: str) -> Option<std.json.Value> needs { std.sys.Fs } {
+    (try std.json.Value.parse_bytes(f.get(name)?)).ok()
+}
+
+// ---- small helpers for JSON whose shape is not known ----
+
+/// What is at a key, or null.
+fn at(v: std.json.Value, key: str) -> std.json.Value {
+    if v.get_view(key) is .Some(x) { x.to_owned() } else { .Null }
+}
+
+/// What is at a place in a list, or null.
+fn nth(v: std.json.Value, i: u64) -> std.json.Value {
+    if v.at_view(i) is .Some(x) { x.to_owned() } else { .Null }
+}
+
+fn list_len(v: std.json.Value) -> u64 { if v.is_array() { v.len() } else { 0 } }
+
+fn str_at(v: std.json.Value, key: str) -> str { tidemark.wallpaper.text_at(v, key) }
+
+/// Writes a JSON object, one member at a time.
+struct Out { text: str }
+
+fn Out.new() -> Out { Out { text: "{" } }
+
+fn Out.raw(mut o: Out, key: str, json: str) {
+    if o.text.len() > 1 { o.text.push(",") }
+    o.text.push("${std.json.encode(key)}:$json")
+}
+
+fn Out.str(mut o: Out, key: str, text: str) { o.raw(key, std.json.encode(text)) }
+
+/// Copies a member over, if it is there.
+fn Out.keep(mut o: Out, from: std.json.Value, key: str) {
+    if from.get_view(key) is .Some(v) { o.raw(key, v.encode()) }
+}
+
+fn Out.end(o: Out) -> str { "${o.text}}" }
+
+fn list_of(items: Vec<str>) -> str { "[${std.text.join(items, ",")}]" }
+
+// ---- converting ----
+
+struct Work {
+    files: Files
+    to: str
+    /// What the player needs to know, by name.
+    textures: Out
+    shaders: Out
+    particles: Out
+    fonts: Out
+    /// Textures seen so far: how many pictures each holds, or -1 for one that
+    /// cannot be used.
+    seen: Map<str, i64>
+    written: u64
+    known: Map<str, bool>
+    copies: u64
+}
+
+fn write(path: str, bytes: Vec<u8>) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.write(path, bytes)).is_ok()
+}
+
+/// Copies a font or sound as it is.
+fn Work.bring(mut w: Work, name: str) -> Option<str> needs { std.sys.Fs } {
+    let ext = tidemark.wallpaper.ending(name)
+    if ext.is_empty() { return .None }
+    let file = "f${w.copies}.$ext"
+    if !write(std.path.join(w.to, file), w.files.get(name)?) { return .None }
+    w.copies += 1
+    .Some(file)
+}
+
+/// Converts a texture once. False if the player cannot use it.
+fn Work.texture(mut w: Work, name: str) -> bool needs { std.sys.Fs } {
+    // Another layer's finished picture, drawn by the player itself.
+    if name.starts_with("_rt_imageLayerComposite_") { return true }
+    if w.seen.get_cloned(name) is .Some(n) { return n >= 0 }
+    let count = w.write_texture(name) ?? -1
+    let _ = w.seen.insert(name.clone(), count)
+    count >= 0
+}
+
+fn Work.write_texture(mut w: Work, name: str) -> Option<i64> needs { std.sys.Fs } {
+    if name.is_empty() { return .None }
+    let p = tidemark.texture.decode(w.files.get("materials/$name.tex")?)?
+    let file = "t${w.written}.${p.ext}"
+    if !write(std.path.join(w.to, file), p.data) { return .None }
+    w.written += 1
+    let o = Out.new()
+    o.str("file", file)
+    o.raw("w", "${p.width}")
+    o.raw("h", "${p.height}")
+    o.raw("repeat", "${p.repeats}")
+    if !p.frames.is_empty() {
+        let (tw, th) = (p.width.to_f32(), p.height.to_f32())
+        o.raw("frames", list_of(p.frames.map({ f => std.json.encode([f[0] / tw, f[1] / th, f[2] / tw, f[3] / th, f[4]].to_vec()) })))
+    }
+    w.textures.raw(name, o.end())
+    .Some(p.frames.len().to_i64())
+}
+
+const LAYER_KEYS: [str; 15] = [
+    "id", "parent", "origin", "scale", "angles", "size", "alpha", "color", "brightness", "visible", "colorBlendMode"
+    "name", "parallaxDepth", "text", "volume"
+]
+const WORD_KEYS: [str; 11] = [
+    "font", "pointsize", "padding", "horizontalalign", "limitwidth", "maxwidth", "dropshadow", "dropshadowcolor"
+    "dropshadowoffset", "dropshadowopacity", "dropshadowsize"
+]
+
+/// Writes the converted wallpaper into `to`, with "index.html" as its page.
+/// `entry` is the scene's .json, or the .pkg it was packed into.
+pub fn convert(folder: str, entry: str, to: str, assets: Option<str>) needs { std.sys.Fs } fails { tidemark.jobs.Said } {
+    let scene = tidemark.wallpaper.with_ending(std.path.file_name(entry) ?? "scene.json", "json")
+    let files = Files.open(folder, scene, assets)?
+    let .Some(source) = files.json(scene) else { fail tidemark.jobs.Said { text: "The scene file can't be read." } }
+    std.sys.Fs.make_dir_all(to) catch { _ => fail tidemark.jobs.Said { text: "The app's folder can't be written to." } }
+    let w = Work {
+        files, to: to.clone(), textures: Out.new(), shaders: Out.new(), particles: Out.new(), fonts: Out.new()
+        seen: Map.new(), written: 0, known: Map.new(), copies: 0
+    }
+
+    let layers: Vec<str> = []
+    let drawn = false
+    let objects = at(source, "objects")
+    for i in 0..list_len(objects) {
+        let (json, shows) = w.layer(nth(objects, i), i)
+        layers.push(json)
+        drawn = drawn || shows
+    }
+    if !drawn { fail tidemark.jobs.Said { text: "This scene has no pictures Tidemark can draw." } }
+
+    let general = at(source, "general")
+    let view = at(general, "orthogonalprojection")
+    let camera = Out.new()
+    for key in ["cameraparallax", "cameraparallaxamount", "cameraparallaxdelay", "cameraparallaxmouseinfluence"] {
+        camera.raw(key, at(general, key).encode())
+    }
+    let o = Out.new()
+    o.raw("width", std.json.encode(at(view, "width").as_f64() ?? 1920.0))
+    o.raw("height", std.json.encode(at(view, "height").as_f64() ?? 1080.0))
+    o.raw("clear", at(general, "clearcolor").encode())
+    o.raw("textures", w.textures.end())
+    o.raw("shaders", w.shaders.end())
+    o.raw("particles", w.particles.end())
+    o.raw("fonts", w.fonts.end())
+    o.raw("camera", camera.end())
+    o.raw("layers", list_of(layers))
+    let data = o.end().replace("<", "\\u003c")
+    let style = "html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .25s}"
+    let html = "<!doctype html><html><head><meta charset=\"utf-8\"><style>$style</style></head><body><canvas></canvas>$DATA$data;\n</script></body></html>"
+    if !write(std.path.join(to, "index.html"), std.bytes.of_str(html)) {
+        fail tidemark.jobs.Said { text: "The app's folder can't be written to." }
+    }
+
+    // Its settings and gallery picture are read from here later.
+    let _ = std.sys.Fs.copy_file(std.path.join(folder, "project.json"), std.path.join(to, "project.json")) catch { _ => fail tidemark.jobs.Said { text: "Its project file can't be copied." } }
+    let picture = str_at(tidemark.wallpaper.manifest(folder) ?? .Null, "preview")
+    if !picture.is_empty() && !picture.contains("/") && !picture.contains("\\") {
+        if tidemark.wallpaper.inside(folder, picture) is .Some(from) {
+            let _ = std.sys.Fs.copy_file(from, std.path.join(to, picture)) ?? 0
+        }
+    }
+}
+
+/// One layer as JSON, and whether it draws anything.
+fn Work.layer(mut w: Work, object: std.json.Value, number: u64) -> (str, bool) needs { std.sys.Fs } {
+    // Parents without a picture still move their children.
+    let layer = Out.new()
+    let shows = false
+    for key in LAYER_KEYS { layer.keep(object, key) }
+    let name = str_at(object, "image")
+    if name.ends_with("util/fullscreenlayer.json") { layer.raw("fullscreen", "true") }
+    else if name.ends_with("util/solidlayer.json") { layer.raw("solid", "true") }
+    else if name.ends_with("util/composelayer.json") || name.ends_with("util/projectlayer.json") { layer.raw("compose", "true") }
+    else if !name.is_empty() {
+        let model = w.files.json(name) ?? .Null
+        if w.files.json(str_at(model, "material")) is .Some(material) {
+            let mesh = w.files.get(str_at(model, "puppet")) ?? []
+            if !mesh.is_empty() && tidemark.puppet.read(mesh) is .Some(p) {
+                let file = "p$number.json"
+                if write(std.path.join(w.to, file), std.bytes.of_str(std.json.encode(p))) {
+                    layer.str("puppet", file)
+                    layer.raw("animations", at(object, "animationlayers").encode())
+                }
+            }
+            let pass = nth(at(material, "passes"), 0)
+            let picture = nth(at(pass, "textures"), 0).as_str() ?? ""
+            if !picture.is_empty() && w.texture(picture) {
+                layer.str("texture", picture)
+                shows = true
+            }
+            layer.raw("additive", "${str_at(pass, "blending") == "additive"}")
+        }
+    }
+
+    if object.get_view("text").is_some() {
+        shows = true
+        let words = Out.new()
+        for key in WORD_KEYS { words.keep(object, key) }
+        let font = str_at(object, "font")
+        let key = "font $font"
+        if !font.is_empty() && !w.known.contains(key) {
+            if w.bring(font) is .Some(file) {
+                w.fonts.str(font, file)
+                let _ = w.known.insert(key, true)
+            }
+        }
+        layer.raw("words", words.end())
+    }
+    let system = str_at(object, "particle")
+    if !system.is_empty() {
+        shows = true
+        w.add_particles(system, 0)
+        layer.str("particle", system)
+        layer.raw("changes", at(object, "instanceoverride").encode())
+    }
+    let sounds = at(object, "sound")
+    if sounds.is_array() {
+        let list: Vec<str> = []
+        for i in 0..sounds.len() {
+            if w.bring(nth(sounds, i).as_str() ?? "") is .Some(file) { list.push(std.json.encode(file)) }
+        }
+        layer.raw("sounds", list_of(list))
+        layer.raw("playback", at(object, "playbackmode").encode())
+    }
+
+    let effects: Vec<str> = []
+    let all = at(object, "effects")
+    for i in 0..list_len(all) { effects.push(w.effect(nth(all, i))) }
+    layer.raw("effects", list_of(effects))
+    (layer.end(), shows)
+}
+
+fn Work.effect(mut w: Work, effect: std.json.Value) -> str needs { std.sys.Fs } {
+    let file = str_at(effect, "file")
+    let folders = file.split("/")
+    let pass = nth(at(effect, "passes"), 0)
+    let used: Vec<str> = []
+    let names = at(pass, "textures")
+    for i in 0..list_len(names) {
+        let t = nth(names, i).as_str() ?? ""
+        used.push(if !t.is_empty() && w.texture(t) { std.json.encode(t) } else { "null" })
+    }
+    let o = Out.new()
+    o.str("kind", if folders.len() >= 2 { folders[folders.len() - 2].clone() } else { "" })
+    o.raw("visible", at(effect, "visible").encode())
+    o.raw("values", at(pass, "constantshadervalues").encode())
+    o.raw("combos", at(pass, "combos").encode())
+    o.raw("textures", list_of(used))
+    o.raw("passes", if w.passes(file, effect) is .Some(p) { p } else { "null" })
+    o.raw("fbos", at(w.files.json(file) ?? .Null, "fbos").encode())
+    o.end()
+}
+
+/// Two sets of choices in one. The second one wins.
+fn merged(own: std.json.Value, mine: std.json.Value) -> str {
+    let o = Out.new()
+    if own is .Object { keys, values } {
+        for i in 0..keys.len() { if mine.get_view(keys[i]).is_none() { o.raw(keys[i], values[i].encode()) } }
+    }
+    if mine is .Object { keys, values } { for i in 0..keys.len() { o.raw(keys[i], values[i].encode()) } }
+    o.end()
+}
+
+/// The steps of an effect, with the choices this layer made filled in.
+/// Nothing if the package does not hold every part of it.
+fn Work.passes(mut w: Work, file: str, chosen: std.json.Value) -> Option<str> needs { std.sys.Fs } {
+    let steps = at(w.files.json(file)?, "passes")
+    if !steps.is_array() { return .None }
+    let list: Vec<str> = []
+    for i in 0..steps.len() {
+        let step = nth(steps, i)
+        let o = Out.new()
+        if at(step, "command").is_str() {
+            for key in ["command", "source", "target"] { o.raw(key, at(step, key).encode()) }
+            list.push(o.end())
+            continue
+        }
+        let own = nth(at(w.files.json(str_at(step, "material"))?, "passes"), 0)
+        let mine = nth(at(chosen, "passes"), i)
+        let shader = str_at(own, "shader")
+        if shader.is_empty() { return .None }
+        let key = "shader $shader"
+        if !w.known.contains(key) {
+            let s = Out.new()
+            s.str("vert", with_includes(w.files, w.files.text("shaders/$shader.vert")?, 0))
+            s.str("frag", with_includes(w.files, w.files.text("shaders/$shader.frag")?, 0))
+            w.shaders.raw(shader, s.end())
+            let _ = w.known.insert(key, true)
+        }
+        let (a, b) = (at(own, "textures"), at(mine, "textures"))
+        let count = if list_len(a) > list_len(b) { list_len(a) } else { list_len(b) }
+        let used: Vec<str> = []
+        for n in 0..count {
+            // Ones that are not here are Wallpaper Engine's own, and the
+            // player has stand-ins for those, by name.
+            let own_name = nth(a, n).as_str() ?? ""
+            let t = nth(b, n).as_str() ?? own_name
+            if !t.is_empty() {
+                let _ = w.texture(t)
+                used.push(std.json.encode(t))
+            } else { used.push("null") }
+        }
+        o.str("shader", shader)
+        o.raw("target", at(step, "target").encode())
+        o.raw("bind", at(step, "bind").encode())
+        o.raw("textures", list_of(used))
+        o.raw("combos", merged(at(own, "combos"), at(mine, "combos")))
+        o.raw("values", merged(at(own, "constantshadervalues"), at(mine, "constantshadervalues")))
+        list.push(o.end())
+    }
+    .Some(list_of(list))
+}
+
+/// Puts in the pieces an effect shares between its own files. The ones that
+/// come with Wallpaper Engine itself stay, and the player has its own.
+fn with_includes(files: Files, source: str, depth: u32) -> str needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for line in source.lines() {
+        let rest = std.text.strip_prefix(line.trim(), "#include") ?? ""
+        let name = rest.replace("\"", "").trim()
+        if depth < 4 && name.contains("/") {
+            if files.text("shaders/$name") is .Some(s) {
+                out.push(with_includes(files, s, depth + 1))
+                continue
+            }
+        }
+        out.push(line.clone())
+    }
+    std.text.join(out, "\n")
+}
+
+/// Copies a particle system and the ones it sets off.
+fn Work.add_particles(mut w: Work, name: str, depth: u32) needs { std.sys.Fs } {
+    let key = "particle $name"
+    if depth > 4 || w.known.contains(key) { return }
+    let .Some(def) = w.files.json(name) else { return }
+    if !def.is_object() { return }
+    let _ = w.known.insert(key, true)
+    let pass = nth(at(w.files.json(str_at(def, "material")) ?? .Null, "passes"), 0)
+    let picture = nth(at(pass, "textures"), 0).as_str() ?? ""
+    let found = !picture.is_empty() && w.texture(picture)
+    let frames = if found { w.seen.get_cloned(picture) ?? 0 } else { 0 }
+    let o = Out.new()
+    if def is .Object { keys, values } { for i in 0..keys.len() { o.raw(keys[i], values[i].encode()) } }
+    o.raw("frames", "${if frames < 1 { 1i64 } else { frames }}")
+    o.raw("texture", if found { std.json.encode(picture) } else { "null" })
+    o.str("picture", picture)
+    o.raw("additive", "${str_at(pass, "blending") == "additive"}")
+    o.raw("bright", at(at(pass, "constantshadervalues"), "ui_editor_properties_overbright").encode())
+    w.particles.raw(name, o.end())
+    let children = at(def, "children")
+    for i in 0..list_len(children) {
+        let child = str_at(nth(children, i), "name")
+        if !child.is_empty() { w.add_particles(child, depth + 1) }
+    }
 }
