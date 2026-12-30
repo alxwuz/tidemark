@@ -19,8 +19,51 @@
     parent.postMessage({ from: 'tidemark-wallpaper' }, '*');
   };
 
+  // The sandbox has no storage of its own, and asking for it is an error. This
+  // one is kept by Tidemark for each wallpaper, and handed back as the frame's name.
+  const saved = {};
+  try { Object.assign(saved, JSON.parse(window.name || '{}')); } catch { /* starts empty */ }
+  const storage = (data, changed) => {
+    const own = {
+      getItem: (k) => (Object.hasOwn(data, k) ? data[k] : null),
+      setItem: (k, v) => { data[k] = String(v); changed(); },
+      removeItem: (k) => { delete data[k]; changed(); },
+      clear: () => { for (const k of Object.keys(data)) delete data[k]; changed(); },
+      key: (i) => Object.keys(data)[i] ?? null,
+    };
+    return new Proxy(own, {
+      get: (_, k) => (k in own ? own[k] : k === 'length' ? Object.keys(data).length : data[k]),
+      set: (_, k, v) => { own.setItem(k, v); return true; },
+      deleteProperty: (_, k) => { own.removeItem(k); return true; },
+      has: (_, k) => k in own || k in data,
+      ownKeys: () => [...new Set([...Reflect.ownKeys(own), ...Object.keys(data)])],
+    });
+  };
+  let saving = 0;
+  const keep = () => { clearTimeout(saving); saving = setTimeout(() => parent.postMessage({ from: 'tidemark-wallpaper', store: { ...saved } }, '*'), 50); };
+  for (const [name, value] of [['localStorage', storage(saved, keep)], ['sessionStorage', storage({}, () => {})]]) {
+    try { window[name].length; } catch { Object.defineProperty(window, name, { value, configurable: true }); }
+  }
+  try { document.cookie; } catch { Object.defineProperty(document, 'cookie', { get: () => '', set() {}, configurable: true }); }
+
   // Silent unless the user turns wallpaper sound on.
   let loudness = 0;
+  const gains = new Set();
+  for (const name of ['AudioContext', 'webkitAudioContext']) {
+    const Real = window[name];
+    if (!Real) continue;
+    window[name] = class extends Real {
+      constructor(...args) {
+        super(...args);
+        // Everything it plays goes through one volume knob.
+        const knob = this.createGain();
+        knob.gain.value = loudness;
+        knob.connect(super.destination);
+        Object.defineProperty(this, 'destination', { value: knob });
+        gains.add(knob);
+      }
+    };
+  }
   const media = new Set();
   const play = HTMLMediaElement.prototype.play;
   HTMLMediaElement.prototype.play = function () {
@@ -31,11 +74,30 @@
   const sound = (level) => {
     if (level === loudness) return;
     loudness = level;
+    for (const g of gains) g.gain.value = level;
     for (const m of media) { m.muted = level === 0; if (!window.wallpaperSound) m.volume = level; }
     window.wallpaperSound?.(level);
   };
 
-  // The frame does not take the mouse itself, so Tidemark tells it where it is.
+  // While the user is on the wallpaper, Tidemark does not see the mouse or keys.
+  // It needs to know they are there, and to get its own shortcuts.
+  let seen = 0;
+  const here = () => {
+    if (performance.now() - seen < 200) return;
+    seen = performance.now();
+    parent.postMessage({ from: 'tidemark-wallpaper', here: true }, '*');
+  };
+  for (const kind of ['pointermove', 'pointerdown', 'wheel']) addEventListener(kind, (e) => e.isTrusted && here(), { capture: true, passive: true });
+  addEventListener('contextmenu', (e) => e.preventDefault());
+  addEventListener('keydown', (e) => {
+    if (!e.isTrusted || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable]')) return;
+    const { key, code } = e;
+    // After the wallpaper's own handlers, which come first.
+    setTimeout(() => e.defaultPrevented || parent.postMessage({ from: 'tidemark-wallpaper', press: { key, code } }, '*'));
+  });
+
+  // When the frame does not take the mouse itself, Tidemark tells it where it is.
   const mouse = (x, y) => {
     window.wallpaperPointer?.(x, y);
     const at = { clientX: x * innerWidth, clientY: y * innerHeight, bubbles: true };

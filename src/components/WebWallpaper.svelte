@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import type { Background } from '../lib/backgrounds';
   import { Pacer } from '../lib/renderer';
   import { store } from '../lib/store.svelte';
@@ -13,6 +14,14 @@
   const page = $derived(bg.file.split('/').slice(1).map(encodeURIComponent).join('/'));
   // With reduced motion it gets a moment to draw itself, then holds still.
   const paused = $derived(!store.visible || (store.calm && settled));
+
+  const clickable = $derived(live && bg.clicks && store.settings.wallpaper_clicks);
+
+  // What the wallpaper saved for itself last time. Read once: a new name would not reach the page.
+  const shelf = `wallpaper:${untrack(() => bg.id)}`;
+  const saved = localStorage.getItem(shelf) ?? '';
+  const MOST_SAVED = 500_000;
+  const PASSED_ON = ['Space', 'KeyS', 'KeyR', 'KeyF', 'Escape'];
 
   function send(message: object) {
     frame?.contentWindow?.postMessage({ to: 'tidemark-wallpaper', ...message }, '*');
@@ -49,7 +58,17 @@
   // Set while a frame is being drawn. Old enough means the page was reloaded.
   let sentAt = 0;
   function onmessage(e: MessageEvent) {
-    if (e.source === frame?.contentWindow && e.data?.from === 'tidemark-wallpaper') sentAt = 0;
+    if (e.source !== frame?.contentWindow || e.data?.from !== 'tidemark-wallpaper') return;
+    const { store: kept, here, press } = e.data;
+    if (kept) {
+      const text = JSON.stringify(kept);
+      if (text.length < MOST_SAVED) localStorage.setItem(shelf, text);
+    } else if (here) {
+      if (clickable) window.dispatchEvent(new Event('tidemark-awake'));
+    } else if (press) {
+      // Only the app's own keys, and only while the user can be in there.
+      if (clickable && PASSED_ON.includes(press.code)) window.dispatchEvent(new KeyboardEvent('keydown', { key: String(press.key), code: press.code }));
+    } else sentAt = 0;
   }
 
   // The wallpaper draws only when told to, see wallpaper_bridge.js.
@@ -79,7 +98,7 @@
 <svelte:window {onmessage} onpointermove={point} />
 
 <!-- Sandboxed: a downloaded wallpaper can draw, but not reach the app or its files. -->
-<iframe bind:this={frame} src="{store.server.web}/{bg.id}/{page}" title="" sandbox="allow-scripts" allow="autoplay" tabindex="-1" onload={loaded}></iframe>
+<iframe bind:this={frame} class={{ clickable }} name={saved} src="{store.server.web}/{bg.id}/{page}" title="" sandbox="allow-scripts" allow="autoplay" tabindex="-1" onload={loaded}></iframe>
 
 <style>
   iframe {
@@ -89,5 +108,9 @@
     border: 0;
     background: #000;
     pointer-events: none;
+  }
+
+  .clickable {
+    pointer-events: auto;
   }
 </style>

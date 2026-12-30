@@ -3967,7 +3967,7 @@ dependencies = [
 
 [[package]]
 name = "tidemark"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "bcdec_rs",
  "chrono",

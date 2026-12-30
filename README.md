@@ -38,7 +38,7 @@ Wallpapers that have settings show an **Options** button once you pick them. Tha
 | Type | Works |
 |---|---|
 | Video | Yes, for MP4, M4V, MOV and WebM |
-| Web | Yes, in a sandbox. They see the mouse move, but not clicks |
+| Web | Yes, in a sandbox. You can click and drag the ones that react, and they remember their own settings. Turn that off in **Backgrounds** |
 | Scene | Mostly: layers, effects, particles, text, sound, scripts and layers that follow the mouse. Some look a little different, because pictures and sounds built into Wallpaper Engine itself aren't in the files. Moving characters are new and may stay still. No 3D scenes, and sound visualisers stay quiet |
 | Application | No, these are Windows programs |
 

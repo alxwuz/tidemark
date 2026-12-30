@@ -118,6 +118,7 @@
     if (store.settings.break_bg === bg.key) store.set({ break_bg: null });
     try {
       store.imported = await api.deleteBackground(bg.id);
+      localStorage.removeItem(`wallpaper:${bg.id}`);
     } catch (e) {
       store.say(`${e}`);
     }
@@ -259,6 +260,9 @@
 
   <section>
     <h3>{current.name}</h3>
+    {#if 'clicks' in current && current.clicks}
+      <Switch label="Click and drag the wallpaper" checked={store.settings.wallpaper_clicks} onchange={(wallpaper_clicks) => store.set({ wallpaper_clicks })} />
+    {/if}
     {#if current.type === 'web'}{#key current.key}<Options id={current.id} key={current.key} />{/key}{/if}
     <Slider label="Brightness" min={0.2} max={1.8} value={tune.brightness} oninput={(brightness) => adjust({ brightness })} />
     <Slider label="Blur" value={tune.blur} oninput={(blur) => adjust({ blur })} />

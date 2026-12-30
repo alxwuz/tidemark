@@ -422,7 +422,17 @@ fn stats(state: State<App>) -> Res<Stats> {
 
 #[tauri::command]
 fn backgrounds(state: State<App>) -> Res<Vec<ImportedBackground>> {
-    state.core().db.backgrounds().map_err(text)
+    list_backgrounds(&state)
+}
+
+fn list_backgrounds(state: &App) -> Res<Vec<ImportedBackground>> {
+    let mut list = state.core().db.backgrounds().map_err(text)?;
+    for b in list.iter_mut().filter(|b| b.kind == "web") {
+        let folder = b.file.split_once('/').map(|(name, _)| state.media_dir.join(name));
+        let kind = folder.and_then(|f| wallpaper_engine::manifest(&f)).unwrap_or_default();
+        b.clicks = kind["type"].as_str().is_some_and(|t| t.eq_ignore_ascii_case("web"));
+    }
+    Ok(list)
 }
 
 const VIDEO: [&str; 4] = ["mp4", "m4v", "mov", "webm"];
@@ -628,7 +638,8 @@ fn delete_background(state: State<App>, id: i64) -> Res<Vec<ImportedBackground>>
             None => log(std::fs::remove_file(state.media_dir.join(file))),
         };
     }
-    core.db.backgrounds().map_err(text)
+    drop(core);
+    list_backgrounds(&state)
 }
 
 #[tauri::command]

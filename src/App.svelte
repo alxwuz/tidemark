@@ -36,6 +36,11 @@
     timer = window.setTimeout(() => (still = true), IDLE_AFTER);
   }
   wake();
+  // From a wallpaper that has the mouse, see WebWallpaper.
+  $effect(() => {
+    window.addEventListener('tidemark-awake', wake);
+    return () => window.removeEventListener('tidemark-awake', wake);
+  });
 
   $effect(() => {
     document.documentElement.classList.toggle('calm', store.calm);

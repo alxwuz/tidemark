@@ -6,7 +6,7 @@ export const DEFAULT_TUNING: Tuning = { brightness: 1, blur: 0, speed: 1 };
 
 export type Background =
   | { type: 'scene'; key: string; scene: string; name: string }
-  | { type: 'video' | 'image' | 'web'; key: string; id: number; name: string; file: string; animated: boolean };
+  | { type: 'video' | 'image' | 'web'; key: string; id: number; name: string; file: string; animated: boolean; clicks: boolean };
 
 export function allBackgrounds(imported: Imported[]): Background[] {
   return [
@@ -17,6 +17,7 @@ export function allBackgrounds(imported: Imported[]): Background[] {
       id: i.id,
       name: i.name,
       file: i.file,
+      clicks: i.clicks,
       animated: i.kind !== 'image' || /\.(gif|webp|avif)$/.test(i.file),
     })),
   ];

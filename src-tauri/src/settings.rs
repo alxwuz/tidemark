@@ -70,6 +70,8 @@ pub struct Settings {
     pub shade: f32,
     pub wallpaper_sound: bool,
     pub wallpaper_volume: f32,
+    /// Whether web wallpapers get clicks and drags.
+    pub wallpaper_clicks: bool,
     pub tasks_on_screen: bool,
     pub fps_cap: u32,
     pub motion: Motion,
@@ -111,6 +113,7 @@ impl Default for Settings {
             shade: 0.6,
             wallpaper_sound: false,
             wallpaper_volume: 0.5,
+            wallpaper_clicks: true,
             tasks_on_screen: true,
             fps_cap: 60,
             motion: Motion::System,

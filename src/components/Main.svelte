@@ -40,6 +40,8 @@
 
 <style>
   main {
+    /* Clicks between the controls belong to the wallpaper. */
+    pointer-events: none;
     --size: min(21vw, 40vh);
     position: absolute;
     left: clamp(24px, 4.5vw, 80px);
@@ -102,6 +104,8 @@
   }
 
   .controls {
+    pointer-events: auto;
+    width: fit-content;
     display: flex;
     align-items: center;
     gap: var(--s2);

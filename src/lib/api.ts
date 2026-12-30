@@ -43,6 +43,7 @@ export interface Settings {
   shade: number;
   wallpaper_sound: boolean;
   wallpaper_volume: number;
+  wallpaper_clicks: boolean;
   tasks_on_screen: boolean;
   fps_cap: number;
   motion: 'system' | 'full' | 'reduced';
@@ -69,6 +70,7 @@ export interface Imported {
   name: string;
   file: string;
   kind: 'video' | 'image' | 'web';
+  clicks: boolean;
 }
 
 export interface FoundWallpaper {

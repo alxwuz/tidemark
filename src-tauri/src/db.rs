@@ -25,6 +25,8 @@ pub struct ImportedBackground {
     pub file: String,
     /// "video", "image" or "web"
     pub kind: String,
+    /// A web page that can be clicked, rather than a picture or a scene.
+    pub clicks: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -185,7 +187,7 @@ impl Db {
     pub fn backgrounds(&self) -> Result<Vec<ImportedBackground>> {
         let mut q = self.conn.prepare("SELECT id, name, file, kind FROM backgrounds ORDER BY id")?;
         let rows = q.query_map([], |r| {
-            Ok(ImportedBackground { id: r.get(0)?, name: r.get(1)?, file: r.get(2)?, kind: r.get(3)? })
+            Ok(ImportedBackground { id: r.get(0)?, name: r.get(1)?, file: r.get(2)?, kind: r.get(3)?, clicks: false })
         })?;
         rows.collect()
     }

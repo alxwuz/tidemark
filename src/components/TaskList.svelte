@@ -80,6 +80,7 @@
 
 <style>
   section {
+    pointer-events: none;
     position: absolute;
     top: calc(var(--s5) + var(--top));
     left: clamp(24px, 4.5vw, 80px);
@@ -152,12 +153,23 @@
     text-decoration: line-through;
   }
 
+  .tick,
+  .name,
+  .extra form,
+  .more {
+    pointer-events: auto;
+  }
+
   .extra {
     transition: opacity var(--smooth) var(--ease);
   }
 
   .idle .extra {
     opacity: 0;
+  }
+
+  .idle .extra form,
+  .idle .more {
     pointer-events: none;
   }
 
