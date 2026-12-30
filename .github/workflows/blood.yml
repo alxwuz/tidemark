@@ -1,0 +1,51 @@
+name: Blood
+
+# Builds the Blood version of the app, which lives in src-blood.
+on:
+  push:
+    branches: [blood]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blood-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD_VERSION: 0.0.27
+
+jobs:
+  mac:
+    name: macOS
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install Blood
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: pnpm install --frozen-lockfile
+      - run: blood test --all-reaching --all-errors
+        working-directory: src-blood
+      - run: src-blood/bundle-mac.sh
+
+      # Proof that the packaged app opens and works, with pictures of it.
+      - name: Try the app
+        run: src-blood/try-mac.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Tidemark-macOS
+          path: |
+            src-blood/out/*.dmg
+            src-blood/out/*.png
+            src-blood/out/*.txt

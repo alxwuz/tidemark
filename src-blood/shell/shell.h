@@ -18,6 +18,7 @@
 //                                     a  a timer is running: 1 or 0
 //                                     h  hide instead of close: 1 or 0
 //                                     w  sound to play (WAV)
+//                                     m  drag the window: 0, zoom it: 1
 //                                     q  end now
 #pragma once
 #include <stddef.h>

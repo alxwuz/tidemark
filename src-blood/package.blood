@@ -7,6 +7,11 @@ Package {
     ffi: .Some { value: Ffi {
         symbols: ["tide_*"]
         common: Link { c_sources: ["shell/queue.c"] }
+        macos: Link {
+            c_sources: ["shell/mac.m"]
+            c_flags: ["-fobjc-arc"]
+            frameworks: ["AppKit", "Carbon", "Foundation", "UniformTypeIdentifiers", "UserNotifications", "WebKit"]
+        }
         linux: Link {
             c_sources: ["shell/linux.c"]
             c_flags: [
