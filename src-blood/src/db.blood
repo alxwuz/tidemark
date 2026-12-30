@@ -1,0 +1,205 @@
+//! Tasks, sessions, saved music and backgrounds, in the same SQLite file and
+//! with the same tables as the Rust version.
+namespace tidemark.db
+
+@derive(sql.Row, std.Json)
+pub struct Task {
+    pub id: i64
+    pub title: str
+    pub done: bool
+    pub pomodoros: i64
+}
+
+@derive(sql.Row)
+pub struct Background {
+    pub id: i64
+    pub name: str
+    pub file: str
+    /// "video", "image" or "web"
+    pub kind: str
+}
+
+@derive(sql.Row, std.Json)
+pub struct SavedMusic {
+    pub id: i64
+    pub name: str
+    pub video_id: Option<str>
+    pub list_id: Option<str>
+}
+
+@derive(Eq, std.Json)
+pub struct Day {
+    pub date: str
+    pub pomodoros: i64
+    pub minutes: i64
+}
+
+@derive(std.Json)
+pub struct Stats {
+    /// Oldest first. The last entry is today.
+    pub days: Vec<Day>
+    pub streak: u32
+}
+
+@derive(sql.Row)
+struct Sums {
+    pomodoros: i64
+    ms: i64
+}
+
+@derive(sql.Row)
+struct DayRow { day: str }
+
+const SCHEMA: str = """
+CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS tasks (
+id INTEGER PRIMARY KEY AUTOINCREMENT,
+title TEXT NOT NULL,
+done INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS sessions (
+id INTEGER PRIMARY KEY AUTOINCREMENT,
+phase TEXT NOT NULL,
+started_at INTEGER NOT NULL,
+ended_at INTEGER NOT NULL,
+active_ms INTEGER NOT NULL,
+completed INTEGER NOT NULL,
+day TEXT NOT NULL,
+task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS sessions_day ON sessions(day);
+CREATE INDEX IF NOT EXISTS sessions_task ON sessions(task_id);
+CREATE TABLE IF NOT EXISTS backgrounds (
+id INTEGER PRIMARY KEY AUTOINCREMENT,
+name TEXT NOT NULL,
+file TEXT NOT NULL,
+kind TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS music (
+id INTEGER PRIMARY KEY AUTOINCREMENT,
+name TEXT NOT NULL,
+video_id TEXT,
+list_id TEXT
+);
+"""
+
+pub fn prepare() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script(SCHEMA)?
+}
+
+pub fn get<T: std.Json>(key: str) -> Option<T> needs { sql.Db } {
+    let found = sql"SELECT value FROM kv WHERE key = $key".scalar_opt<str>() ?? .None
+    let .Some(text) = found else { return .None }
+    (try std.json.decode<T>(text)).ok()
+}
+
+pub fn set<T: std.Json>(key: str, value: T) needs { sql.Db } fails { sql.Error } {
+    let text = std.json.encode(value)
+    let _ = sql"INSERT INTO kv (key, value) VALUES ($key, $text) ON CONFLICT(key) DO UPDATE SET value = excluded.value".exec()?
+}
+
+/// `day` is the local day the session ended. It is stored, so later travel or
+/// clock changes cannot move old sessions to another day.
+pub fn record(e: tidemark.timer.Ended, day: str, task: Option<i64>) needs { sql.Db } fails { sql.Error } {
+    let phase = match e.phase {
+        .Focus => "focus"
+        .ShortBreak => "short_break"
+        .LongBreak => "long_break"
+    }
+    let counted: Option<i64> = if e.phase == .Focus { task } else { .None }
+    let _ = sql"""
+        INSERT INTO sessions (phase, started_at, ended_at, active_ms, completed, day, task_id)
+        VALUES ($phase, ${e.started_at}, ${e.ended_at}, ${e.active_ms}, ${e.completed}, $day, (SELECT id FROM tasks WHERE id = $counted))
+        """.exec()?
+}
+
+pub fn stats(today: std.time.Date) -> Stats needs { sql.Db } fails { sql.Error } {
+    let days: Vec<Day> = []
+    for i in 0..7i64 {
+        let date = std.time.format_date(std.time.add_days(today, i - 6))
+        let sums = sql"""
+        SELECT COALESCE(SUM(completed), 0) AS pomodoros, COALESCE(SUM(active_ms), 0) AS ms
+        FROM sessions WHERE day = $date AND phase = 'focus'
+        """.query_one<Sums>()?
+        days.push(Day { date, pomodoros: sums.pomodoros, minutes: sums.ms / 60_000 })
+    }
+    let last = std.time.format_date(today)
+    let rows = sql"""
+        SELECT DISTINCT day FROM sessions
+        WHERE phase = 'focus' AND completed = 1 AND day <= $last ORDER BY day DESC
+        """.query_as<DayRow>()?
+    let active: Vec<std.time.Date> = []
+    for r in rows {
+        if (try std.time.parse_date(r.day)).ok() is .Some(d) { active.push(d) }
+    }
+    Stats { days, streak: streak(active, today) }
+}
+
+pub fn tasks() -> Vec<Task> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT t.id AS id, t.title AS title, t.done AS done,
+        (SELECT COUNT(*) FROM sessions s WHERE s.task_id = t.id AND s.completed = 1) AS pomodoros
+        FROM tasks t ORDER BY t.done, t.id
+        """.query_as<Task>()?
+}
+
+pub fn add_task(title: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"INSERT INTO tasks (title) VALUES ($title) RETURNING id".scalar<i64>()?
+}
+
+pub fn set_task(id: i64, title: str, done: bool) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE tasks SET title = $title, done = $done WHERE id = $id".exec()?
+}
+
+pub fn delete_task(id: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM tasks WHERE id = $id".exec()?
+}
+
+pub fn backgrounds() -> Vec<Background> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, name, file, kind FROM backgrounds ORDER BY id".query_as<Background>()?
+}
+
+pub fn add_background(name: str, file: str, kind: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"INSERT INTO backgrounds (name, file, kind) VALUES ($name, $file, $kind) RETURNING id".scalar<i64>()?
+}
+
+pub fn background_file(id: i64) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT file FROM backgrounds WHERE id = $id".scalar_opt<str>()?
+}
+
+pub fn delete_background(id: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM backgrounds WHERE id = $id".exec()?
+}
+
+pub fn music() -> Vec<SavedMusic> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, name, video_id, list_id FROM music ORDER BY id".query_as<SavedMusic>()?
+}
+
+pub fn save_music(name: str, video: Option<str>, list: Option<str>) needs { sql.Db } fails { sql.Error } {
+    let known = sql"SELECT id FROM music WHERE video_id IS $video AND list_id IS $list".scalar_opt<i64>()?
+    if known.is_none() {
+        let _ = sql"INSERT INTO music (name, video_id, list_id) VALUES ($name, $video, $list)".exec()?
+    }
+}
+
+pub fn rename_music(id: i64, name: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE music SET name = $name WHERE id = $id".exec()?
+}
+
+pub fn delete_music(id: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM music WHERE id = $id".exec()?
+}
+
+/// Days in a row with a finished focus session. `active` is newest first.
+/// Today not having one yet does not break the streak.
+fn streak(active: Vec<std.time.Date>, today: std.time.Date) -> u32 {
+    if active.is_empty() { return 0 }
+    let expected = if active[0] == today { today } else { std.time.add_days(today, -1) }
+    let n: u32 = 0
+    for d in active {
+        if d != expected { break }
+        n += 1
+        expected = std.time.add_days(expected, -1)
+    }
+    n
+}

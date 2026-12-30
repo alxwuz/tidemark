@@ -1,0 +1,32 @@
+namespace tidemark.settings
+
+test "old or partial settings still load" {
+    let s: Settings = std.json.decode(r#"{"focus_min":40,"gone":1}"#)?
+    assert s.focus_min == 40 && s.short_min == 5 && s.sound == "bell"
+}
+
+test "darkness from the first version becomes brightness" {
+    let s: Settings = std.json.decode(r#"{"tuning":{"a":{"dim":0.1,"blur":0.5},"b":{"dim":0.4}}}"#)?
+    s.sanitize()
+    let a = s.tuning.get("a")?
+    let b = s.tuning.get("b")?
+    assert a.brightness == 1.0 && a.blur == 0.5
+    assert b.brightness > 0.599 && b.brightness < 0.601
+    let again: Settings = std.json.decode(std.json.encode(s))?
+    again.sanitize()
+    assert again.tuning.get("b")?.brightness == b.brightness
+}
+
+test "out of range values are clamped" {
+    let s = Settings { focus_min: 0, rounds: 99, fps_cap: 7, ..Settings.new() }
+    s.sanitize()
+    assert s.focus_min == 1 && s.rounds == 12 && s.fps_cap == 60
+}
+
+test "wallpaper options keep any kind of value" {
+    let text = r#"{"options":{"file:3":{"on":true,"size":1.5,"name":"x","none":null}},"music_volume":1}"#
+    let s: Settings = std.json.decode(text)?
+    let out = std.json.encode(s)
+    assert out.contains(r#""options":{"file:3":{"on":true,"size":1.5,"name":"x","none":null}}"#)
+    assert out.contains(r#""sound_volume":0.7,"#) && out.contains(r#""break_bg":null"#) && out.contains(r#""motion":"system""#)
+}

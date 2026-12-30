@@ -1,0 +1,62 @@
+namespace tidemark.db
+
+fn focus(minutes: i64, completed: bool) -> tidemark.timer.Ended {
+    tidemark.timer.Ended { phase: .Focus, started_at: 0, ended_at: minutes * 60_000, active_ms: minutes * 60_000, completed }
+}
+
+fn days(names: Vec<str>) -> Vec<std.time.Date> fails { std.Malformed } {
+    let out: Vec<std.time.Date> = []
+    for n in names { out.push(std.time.parse_date(n)?) }
+    out
+}
+
+test "streak counts back from today or yesterday" {
+    let today = std.time.parse_date("2026-03-02")?
+    assert streak([], today) == 0
+    assert streak(days(["2026-03-02", "2026-03-01", "2026-02-28"])?, today) == 3
+    assert streak(days(["2026-03-01", "2026-02-28"])?, today) == 2
+    assert streak(days(["2026-02-28"])?, today) == 0
+    assert streak(days(["2026-03-02", "2026-02-28"])?, today) == 1
+}
+
+test "stats cover seven days" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        prepare()?
+        record(focus(25, true), "2026-03-02", .None)?
+        record(focus(10, false), "2026-03-02", .None)?
+        record(focus(25, true), "2026-02-24", .None)?
+        record(focus(25, true), "2026-02-23", .None)?
+        let s = stats(std.time.parse_date("2026-03-02")?)?
+        assert s.days.len() == 7
+        assert s.days[6] == Day { date: "2026-03-02", pomodoros: 1, minutes: 35 }
+        assert s.days[0] == Day { date: "2026-02-24", pomodoros: 1, minutes: 25 }
+        assert s.streak == 1
+    }
+}
+
+test "pomodoros count per task and survive task deletion" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        prepare()?
+        let id = add_task("Write")?
+        record(focus(25, true), "2026-03-02", .Some(id))?
+        record(focus(5, false), "2026-03-02", .Some(id))?
+        assert tasks()?[0].pomodoros == 1
+        delete_task(id)?
+        // A task deleted mid-session must not lose the session.
+        record(focus(25, true), "2026-03-02", .Some(id))?
+        assert stats(std.time.parse_date("2026-03-02")?)?.days[6].pomodoros == 2
+    }
+}
+
+test "music is saved once and values come back" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        prepare()?
+        save_music("One", .Some("abc"), .None)?
+        save_music("Again", .Some("abc"), .None)?
+        assert music()?.len() == 1 && music()?[0].name == "One"
+        set("n", 5u64)?
+        set("n", 6u64)?
+        assert get<u64>("n") == .Some(6)
+        assert get<u64>("gone").is_none()
+    }
+}

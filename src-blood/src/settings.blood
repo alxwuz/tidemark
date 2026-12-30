@@ -1,0 +1,118 @@
+//! What the user can change. Unknown fields are ignored and missing ones take
+//! defaults, so settings saved by other versions still load.
+namespace tidemark.settings
+
+@derive(std.Json)
+pub struct Tuning {
+    /// 1 is the picture as it is. Lower is darker, higher is brighter.
+    pub brightness: f32 = 1.0
+    /// How 0.1 stored darkness. Read once and turned into brightness.
+    @std.Json(omit_empty: true) pub dim: Option<f32> = .None
+    pub blur: f32 = 0.0
+    pub speed: f32 = 1.0
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Motion { System, Full, Reduced }
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum BreakMusic { Keep, Lower, Pause }
+
+@derive(std.Json)
+pub struct Settings {
+    pub focus_min: u32 = 25
+    pub short_min: u32 = 5
+    pub long_min: u32 = 15
+    pub rounds: u32 = 4
+    pub auto_breaks: bool = false
+    pub auto_focus: bool = false
+
+    pub notify: bool = true
+    pub sound: str = "bell"
+    pub sound_volume: f32 = 0.7
+
+    pub close_to_tray: bool = false
+    pub shortcuts_on: bool = true
+    pub shortcut_toggle: str = "CmdOrCtrl+Alt+Space"
+    pub shortcut_skip: str = "CmdOrCtrl+Alt+S"
+
+    pub focus_bg: str = "scene:ocean"
+    pub break_bg: Option<str> = .None
+    @std.Json(default: true) pub tuning: Map<str, Tuning>
+    /// What the user changed in each wallpaper's own settings, by background.
+    @std.Json(default: true) pub options: Map<str, Map<str, std.json.Value>>
+    /// Darkness of the area under the tide line.
+    pub water: f32 = 0.2
+    /// Strength of the shadow that keeps text readable.
+    pub shade: f32 = 0.6
+    pub wallpaper_sound: bool = false
+    pub wallpaper_volume: f32 = 0.5
+    /// Whether web wallpapers get clicks and drags.
+    pub wallpaper_clicks: bool = true
+    pub tasks_on_screen: bool = true
+    pub fps_cap: u32 = 60
+    pub motion: Motion = .System
+
+    pub music_style: str = "pill"
+    /// "cover", "background" or "own"
+    pub music_colour: str = "cover"
+    pub music_own: str = "#e1f51e"
+    pub video_corner: str = "top-right"
+    pub video_hidden: bool = false
+    pub music_volume: f32 = 0.6
+    pub music_on_break: BreakMusic = .Keep
+    /// Position as a share of the free space, so it holds when resized.
+    pub music_x: f32 = 1.0
+    pub music_y: f32 = 1.0
+}
+
+pub fn Settings.new() -> Settings { Settings { tuning: Map.new(), options: Map.new() } }
+
+fn within(v: f32, low: f32, high: f32, fallback: f32) -> f32 {
+    if !v.is_finite() { fallback } else if v < low { low } else if v > high { high } else { v }
+}
+
+fn unit(v: f32, fallback: f32) -> f32 { within(v, 0.0, 1.0, fallback) }
+
+pub fn Settings.sanitize(mut s: Settings) {
+    s.focus_min = std.num.clamp(s.focus_min, 1, 180)
+    s.short_min = std.num.clamp(s.short_min, 1, 60)
+    s.long_min = std.num.clamp(s.long_min, 1, 120)
+    s.rounds = std.num.clamp(s.rounds, 1, 12)
+    s.sound_volume = unit(s.sound_volume, 0.7)
+    s.music_volume = unit(s.music_volume, 0.6)
+    s.water = unit(s.water, 0.2)
+    s.shade = unit(s.shade, 0.6)
+    s.wallpaper_volume = unit(s.wallpaper_volume, 0.5)
+    s.music_x = unit(s.music_x, 1.0)
+    s.music_y = unit(s.music_y, 1.0)
+    if s.fps_cap != 0 && s.fps_cap != 30 { s.fps_cap = 60 }
+    let tuning: Map<str, Tuning> = Map.new()
+    for key in s.tuning.keys_view() {
+        let .Some(t) = s.tuning.get_view(key) else { continue }
+        let brightness = match t.dim {
+            // 0.1 was the old default, not something the user chose.
+            .Some(dim) => if dim > 0.099 && dim < 0.101 { 1.0 } else { 1.0 - unit(dim, 0.0) }
+            .None => t.brightness
+        }
+        tuning.insert(key.clone(), Tuning {
+            brightness: within(brightness, 0.1, 2.0, 1.0)
+            blur: unit(t.blur, 0.0)
+            speed: within(t.speed, 0.25, 2.0, 1.0)
+        })
+    }
+    s.tuning = tuning
+}
+
+pub fn Settings.plan(s: Settings) -> tidemark.timer.Plan {
+    tidemark.timer.Plan {
+        focus_ms: s.focus_min.to_i64() * 60_000
+        short_ms: s.short_min.to_i64() * 60_000
+        long_ms: s.long_min.to_i64() * 60_000
+        rounds: s.rounds
+        auto_breaks: s.auto_breaks
+        auto_focus: s.auto_focus
+    }
+}
