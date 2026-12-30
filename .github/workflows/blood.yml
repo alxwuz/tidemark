@@ -49,3 +49,42 @@ jobs:
             src-blood/out/*.dmg
             src-blood/out/*.png
             src-blood/out/*.txt
+
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install Blood
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          Invoke-WebRequest https://blood-lang.org/install.ps1 -OutFile install.ps1
+          ./install.ps1 -Version $env:BLOOD_VERSION -InstallRoot C:\blood -NoPathUpdate
+          Remove-Item install.ps1
+          "C:\blood\bin", "C:\Program Files\LLVM\bin" >> $env:GITHUB_PATH
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
+      - run: pnpm install --frozen-lockfile
+      - run: blood test --all-reaching --all-errors
+        working-directory: src-blood
+      - run: src-blood/bundle-win.ps1
+
+      # Proof that the packaged app opens and works, with pictures of it.
+      - name: Try the app
+        run: src-blood/try-win.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Tidemark-Windows
+          path: |
+            src-blood/out/*-setup.exe
+            src-blood/out/*.png
