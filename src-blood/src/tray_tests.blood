@@ -1,0 +1,6 @@
+namespace tidemark.tray
+
+test "minute pictures fit for every length" {
+    for secs in [0i64, 1, 60, 599, 1500, 10800, 99_999] { assert minutes(secs).len() == 4096 }
+    assert idle().len() == 4096
+}

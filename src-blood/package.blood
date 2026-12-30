@@ -3,9 +3,25 @@ Package {
     version: "0.3.0"
     src: "src"
     toolchain: "0.0.27"
+    entry: "tidemark.app.main"
+    ffi: .Some { value: Ffi {
+        symbols: ["tide_*"]
+        common: Link { c_sources: ["shell/queue.c"] }
+        linux: Link {
+            c_sources: ["shell/linux.c"]
+            c_flags: [
+                "-I/usr/include/webkitgtk-4.1", "-I/usr/include/gtk-3.0", "-I/usr/include/libsoup-3.0"
+                "-I/usr/include/glib-2.0", "-I/usr/lib/x86_64-linux-gnu/glib-2.0/include"
+                "-I/usr/include/pango-1.0", "-I/usr/include/harfbuzz", "-I/usr/include/cairo"
+                "-I/usr/include/gdk-pixbuf-2.0", "-I/usr/include/atk-1.0"
+            ]
+            libs: ["webkit2gtk-4.1", "javascriptcoregtk-4.1", "gtk-3", "gdk-3", "gio-2.0", "gobject-2.0", "glib-2.0", "soup-3.0"]
+        }
+    } }
     deps: [
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
         Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
+        Dep { name: "zip", source: .Blood }
     ]
     grants: [
         Grant { via: ["sql.sqlite", "bsqlite"], source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }

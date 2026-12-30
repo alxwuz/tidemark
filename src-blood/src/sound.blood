@@ -1,0 +1,99 @@
+//! Session sounds, made here so the app ships no audio files.
+namespace tidemark.sound
+
+const RATE: u64 = 44_100
+const TAU: f32 = 6.2831855
+
+pub const NAMES: [str; 5] = ["bell", "chimes", "marimba", "bowl", "wave"]
+
+/// Part of a note: frequency ratio, level and decay in seconds.
+@derive(Copy)
+struct Partial { ratio: f32, level: f32, decay: f32 }
+
+fn partial(ratio: f32, level: f32, decay: f32) -> Partial { Partial { ratio, level, decay } }
+
+fn silence(secs: f32) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for _ in 0..(secs * RATE.to_f32()).to_u64() { out.push(0.0) }
+    out
+}
+
+/// Adds one struck note.
+fn strike(mut out: Vec<f32>, at: f32, freq: f32, level: f32, partials: Vec<Partial>) {
+    let from = (at * RATE.to_f32()).to_u64()
+    for i in from..out.len() {
+        let t = (i - from).to_f32() / RATE.to_f32()
+        let sum: f32 = 0.0
+        for p in partials { sum += p.level * (TAU * freq * p.ratio * t).sin() * (-t / p.decay).exp() }
+        out[i] += sum * level * std.f32.min(t / 0.004, 1.0)
+    }
+}
+
+pub fn render(name: str) -> Option<Vec<f32>> {
+    let out: Vec<f32> = []
+    match name {
+        "bell" => {
+            let p = [partial(0.5, 0.3, 1.6), partial(1.0, 1.0, 1.2), partial(1.19, 0.4, 0.8), partial(2.0, 0.35, 0.5), partial(2.74, 0.2, 0.25)].to_vec()
+            out = silence(3.4)
+            strike(mut out, 0.0, 587.33, 1.0, p)
+            strike(mut out, 0.7, 440.0, 0.9, p)
+        }
+        "chimes" => {
+            let p = [partial(1.0, 1.0, 0.9), partial(2.76, 0.35, 0.35), partial(5.4, 0.12, 0.12)].to_vec()
+            out = silence(3.2)
+            let at: f32 = 0.0
+            for f in [784.0f32, 987.77, 1174.66, 1567.98] { strike(mut out, at, f, 0.7, p); at += 0.19 }
+        }
+        "marimba" => {
+            let p = [partial(1.0, 1.0, 0.28), partial(3.93, 0.3, 0.07), partial(9.2, 0.08, 0.03)].to_vec()
+            out = silence(1.9)
+            let at: f32 = 0.0
+            for f in [392.0f32, 523.25, 659.25, 523.25, 783.99] { strike(mut out, at, f, 0.9, p); at += 0.15 }
+        }
+        "bowl" => {
+            // Pairs of close partials beat against each other, like a real bowl.
+            let p = [partial(1.0, 1.0, 2.2), partial(1.006, 0.8, 2.2), partial(2.71, 0.5, 1.2), partial(2.72, 0.4, 1.2), partial(5.1, 0.15, 0.4)].to_vec()
+            out = silence(5.0)
+            strike(mut out, 0.0, 220.0, 0.8, p)
+        }
+        "wave" => {
+            out = silence(4.5)
+            let seed: u32 = 0x2545_f491
+            let (low, lower) = (0.0f32, 0.0f32)
+            for i in 0..out.len() {
+                seed ^= seed << 13
+                seed ^= seed >> 17
+                seed ^= seed << 5
+                let white = seed.to_f32() / 4294967295.0 * 2.0 - 1.0
+                let p = i.to_f32() / out.len().to_f32()
+                let swell = std.f32.max((3.1415927 * std.f32.pow(p, 0.6)).sin(), 0.0)
+                swell = swell * swell
+                let cut = 0.015 + 0.13 * swell
+                low += (white - low) * cut
+                lower += (low - lower) * cut
+                out[i] = lower * swell
+            }
+        }
+        _ => { return .None }
+    }
+    let peak: f32 = 0.000001
+    for s in out { peak = std.f32.max(peak, s.abs()) }
+    let fade = (RATE / 5).to_f32()
+    let len = out.len()
+    for i in 0..len { out[i] *= 0.85 / peak * std.f32.min((len - i).to_f32() / fade, 1.0) }
+    .Some(out)
+}
+
+/// A whole WAV file: one channel, 16 bits. The volume is squared, because
+/// loudness is not heard linearly.
+pub fn wav(samples: Vec<f32>, volume: f32) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    let size = (samples.len() * 2).to_u32()
+    b.push_str("RIFF"); b.push_u32_le(36 + size); b.push_str("WAVEfmt ")
+    b.push_u32_le(16); b.push_u16_le(1); b.push_u16_le(1)
+    b.push_u32_le(RATE.to_u32()); b.push_u32_le((RATE * 2).to_u32())
+    b.push_u16_le(2); b.push_u16_le(16)
+    b.push_str("data"); b.push_u32_le(size)
+    for s in samples { b.push_u16_le(((s * volume * volume * 32767.0).to_i32() & 0xffff).to_u16()) }
+    b
+}

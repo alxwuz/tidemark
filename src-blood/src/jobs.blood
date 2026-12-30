@@ -1,0 +1,133 @@
+//! Slow work, done one at a time away from the clock: copying, unpacking and
+//! converting. Each result goes back to the app as a message.
+namespace tidemark.jobs
+
+pub struct Job {
+    /// The page's request, or nothing for files dropped on the window.
+    pub id: Option<u64>
+    pub work: Work
+}
+
+pub enum Work {
+    /// Copies videos and pictures.
+    Files(Vec<str>)
+    Look(str)
+    Unzip(str)
+    Add { project: tidemark.wallpaper.Project, assets: Option<str> }
+}
+
+/// A new background, already in the app's folder.
+@derive(std.Json)
+pub struct Fresh { pub name: str, pub file: str, pub kind: str }
+
+@derive(std.Json)
+pub struct Done {
+    pub id: Option<u64>
+    pub fresh: Vec<Fresh>
+    pub found: Option<Vec<tidemark.wallpaper.Project>>
+    pub problem: Option<str>
+}
+
+/// Something to tell the person, in their words.
+pub struct Said { pub text: str }
+
+pub fn random_name(bytes: u64) -> str needs { std.sys.Random } fails { Said } {
+    let b = std.sys.Random.bytes(bytes) catch { _ => fail Said { text: "This computer gave no random numbers." } }
+    std.text.to_hex(b)
+}
+
+/// Unpacked zips live here until the next one, or the next launch.
+pub fn unpack_dir(media: str) -> str { std.path.join(std.path.parent(media) ?? media, "unpacked") }
+
+pub fn work(todo: std.sync.Channel<Job>, media: str, engine: str)
+    needs { tidemark.shell.Shell, std.sys.Fs, std.sys.Random, std.tasks.Tasks }
+{
+    while true {
+        let job = todo.recv() catch { _ => return }
+        let done = Done { id: job.id, fresh: [], found: .None, problem: .None }
+        match job.work {
+            .Files(paths) => {
+                for p in paths {
+                    let one = try import_one(p, media)
+                    match one {
+                        .Ok(f) => done.fresh.push(f)
+                        .Err(e) => { done.problem = .Some(e.text) }
+                    }
+                }
+            }
+            .Look(folder) => { done.found = .Some(tidemark.wallpaper.find(folder)) }
+            .Unzip(file) => {
+                let dir = unpack_dir(media)
+                try {
+                    if tidemark.wallpaper.is_dir(dir) { std.sys.Fs.remove_tree(dir)? }
+                    tidemark.wallpaper.unzip(file, dir)?
+                    done.found = .Some(tidemark.wallpaper.find(dir))
+                } catch {
+                    std.sys.IoError { kind, .. } => { done.problem = .Some("That zip file can't be opened: $kind") }
+                    _ => { done.problem = .Some("That zip file can't be opened. It may be damaged, or have a password.") }
+                }
+            }
+            .Add { project, assets } => {
+                match try add(project, assets, media, engine) {
+                    .Ok(f) => done.fresh.push(f)
+                    .Err(e) => { done.problem = .Some(e.text) }
+                }
+            }
+        }
+        tidemark.shell.post("r", std.json.encode(done))
+    }
+}
+
+fn import_one(path: str, media: str) -> Fresh needs { std.sys.Fs, std.sys.Random } fails { Said } {
+    let ext = tidemark.wallpaper.ending(path)
+    let file = std.path.file_name(path) ?? "Background"
+    let name = if ext.is_empty() { file.clone() } else { file[..file.len() - ext.len() - 1].clone() }
+    let kind = if tidemark.wallpaper.is_one_of(tidemark.wallpaper.VIDEO, ext) { "video" }
+        else if tidemark.wallpaper.is_one_of(tidemark.wallpaper.IMAGE, ext) { "image" }
+        else { fail Said { text: "\"$name\" is not a supported file. Use MP4, WebM, GIF or an image." } }
+    copy(path, name, ext, kind, media)?
+}
+
+/// Copies a file into the app's folder, so the original can be moved.
+fn copy(path: str, name: str, ext: str, kind: str, media: str) -> Fresh needs { std.sys.Fs, std.sys.Random } fails { Said } {
+    let file = "${random_name(8)?}.$ext"
+    let dest = std.path.join(media, file)
+    let _ = std.sys.Fs.copy_file(path, dest) catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Fs.remove(dest) ?? ()
+            fail Said { text: "Could not copy \"$name\": $kind" }
+        }
+    }
+    Fresh { name: name.clone(), file, kind: kind.clone() }
+}
+
+fn add(p: tidemark.wallpaper.Project, assets: Option<str>, media: str, engine: str) -> Fresh
+    needs { std.sys.Fs, std.sys.Random } fails { Said }
+{
+    let .Some(kind) = p.kind else { fail Said { text: p.problem.clone() ?? "This wallpaper can't be added." } }
+    if kind == .Video {
+        let ext = tidemark.wallpaper.ending(p.entry)
+        return copy(p.entry, p.title, if ext.is_empty() { "mp4" } else { ext }, "video", media)?
+    }
+    // Web wallpapers need everything beside them, so the whole folder is copied.
+    let name = random_name(8)?
+    let dest = std.path.join(media, name)
+    if kind == .Scene {
+        tidemark.scene.convert(p.folder, p.entry, dest, assets, engine) catch {
+            Said { text } => {
+                std.sys.Fs.remove_tree(dest) ?? ()
+                fail Said { text: "\"${p.title}\" could not be added. $text" }
+            }
+        }
+        return Fresh { name: p.title.clone(), file: "$name/index.html", kind: "web" }
+    }
+    let root = std.sys.Fs.resolve(p.folder) catch { _ => fail Said { text: "That wallpaper's folder is gone." } }
+    let page = std.path.relative(root, p.entry).replace("\\", "/")
+    tidemark.wallpaper.copy_folder(root, dest) catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Fs.remove_tree(dest) ?? ()
+            fail Said { text: "Could not copy \"${p.title}\": $kind" }
+        }
+    }
+    Fresh { name: p.title.clone(), file: "$name/$page", kind: "web" }
+}

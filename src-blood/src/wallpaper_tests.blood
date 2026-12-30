@@ -1,0 +1,32 @@
+namespace tidemark.wallpaper
+
+fn project(root: str, name: str, json: str, files: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.join(root, name)
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.write_atomic(std.path.join(dir, "project.json"), std.bytes.of_str(json))?
+    for f in files { std.sys.Fs.write_atomic(std.path.join(dir, f), std.bytes.of_str("x"))? }
+}
+
+test "finds and sorts projects by what can run" {
+    provide { std.sys.Host } {
+        let root = "/tmp/tidemark-we-test"
+        if std.sys.Fs.exists(root)? { std.sys.Fs.remove_tree(root)? }
+        defer std.sys.Fs.remove_tree(root) ?? ()
+        project(root, "1", r#"{"type":"scene","file":"scene.json","title":"A scene"}"#, ["scene.pkg"])?
+        project(root, "2", "\u{feff}{\"type\":\"Video\",\"file\":\"v.mp4\",\"title\":\"Waves\"}", ["v.mp4"])?
+        project(root, "3", r#"{"type":"web","file":"index.html"}"#, ["index.html"])?
+        project(root, "4", r#"{"type":"video","file":"../2/v.mp4","title":"Escapes"}"#, [])?
+        project(root, "5", r#"{"type":"video","file":"v.wmv","title":"Old"}"#, ["v.wmv"])?
+        project(root, "6", "not json", [])?
+
+        let found = find(root)
+        let names = found.map({ p => "${p.title} ${p.kind.is_some()}" })
+        assert names == ["3 true", "A scene true", "Waves true", "Escapes false", "Old false"]
+        assert find(std.path.join(root, "2")).len() == 1
+        assert found[2].kind == .Some(.Video)
+        assert inside(root, "/etc/passwd").is_none()
+
+        let html = with_bridge("<!DOCTYPE html><html><head><title>t</title>", std.path.join(root, "3"), "go(__PROPERTIES__)")
+        assert html == "<!DOCTYPE html><html><head><script>go(null)</script><title>t</title>"
+    }
+}

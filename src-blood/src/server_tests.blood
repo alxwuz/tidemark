@@ -1,0 +1,23 @@
+namespace tidemark.server
+
+test "decoding" {
+    assert decode("a%20b%C3%A9.js") == .Some("a b\u{e9}.js")
+    assert decode("bad%2").is_none()
+}
+
+test "ranges" {
+    assert parse_range("bytes=0-", 100) == .Some((0, 99))
+    assert parse_range("bytes=10-19", 100) == .Some((10, 19))
+    assert parse_range("bytes=10-900", 100) == .Some((10, 99))
+    assert parse_range("bytes=-5", 100) == .Some((95, 99))
+    assert parse_range("bytes=100-", 100).is_none()
+    assert parse_range("bytes=9-2", 100).is_none()
+    assert parse_range("bytes=0-", 0).is_none()
+    assert parse_range("junk", 100).is_none()
+}
+
+test "requests are read once their head is complete" {
+    assert parse("GET /a?b HTTP/1.1\r\nHost: x").is_none()
+    let .Some(a) = parse("GET /a?b HTTP/1.1\r\nHOST: localhost:1\r\nRange: bytes=0-\r\n\r\n") else { assert false; return }
+    assert a.path == "/a" && a.host == "localhost:1" && a.range == "bytes=0-"
+}

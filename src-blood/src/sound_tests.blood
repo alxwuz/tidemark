@@ -1,0 +1,13 @@
+namespace tidemark.sound
+
+test "every sound is audible and never clips" {
+    for name in NAMES {
+        let .Some(s) = render(name) else { assert false; return }
+        let peak: f32 = 0.0
+        for v in s { peak = std.f32.max(peak, v.abs()) }
+        assert peak >= 0.5 && peak <= 0.86
+        assert s[s.len() - 1].abs() < 0.01
+        assert wav(s, 1.0).len() == 44 + s.len() * 2
+    }
+    assert render("none").is_none()
+}

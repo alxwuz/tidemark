@@ -1,0 +1,14 @@
+//! Turns Wallpaper Engine scenes into web pages.
+namespace tidemark.scene
+
+pub fn with_player(html: str, _player: str) -> str { html.clone() }
+
+pub fn convert(_folder: str, _entry: str, _dest: str, _assets: Option<str>, _engine: str)
+    needs { std.sys.Fs } fails { tidemark.jobs.Said }
+{
+    fail tidemark.jobs.Said { text: "Scenes are not ready yet." }
+}
+
+pub fn is_assets(folder: str) -> bool needs { std.sys.Fs } {
+    tidemark.wallpaper.is_dir(std.path.join(folder, "materials"))
+}

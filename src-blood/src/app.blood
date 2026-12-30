@@ -1,0 +1,579 @@
+//! Tidemark. Blood owns the timer, settings, tasks and files. The page draws
+//! them, and the shell does what only the operating system can.
+namespace tidemark.app
+
+@derive(std.Json)
+pub struct Snapshot {
+    pub phase: tidemark.timer.Phase
+    pub status: tidemark.timer.Status
+    pub remaining_ms: i64
+    pub duration_ms: i64
+    pub ends_at: Option<i64>
+    pub round: u32
+    pub rounds: u32
+    /// Rounds finished or skipped since the last long break.
+    pub done: u32
+    pub active_task: Option<i64>
+}
+
+/// Rounded up, so a session shows its full length first and 0:00 only at the end.
+fn Snapshot.shown_secs(s: Snapshot) -> i64 { (s.remaining_ms + 999) / 1000 }
+
+struct Core {
+    timer: tidemark.timer.Timer
+    settings: tidemark.settings.Settings
+    active_task: Option<i64>
+    /// Shortcuts another program already holds, or that are not valid.
+    shortcut_errors: Vec<str>
+    /// The last Wallpaper Engine folder looked through. The page picks by number.
+    found: Vec<tidemark.wallpaper.Project>
+    /// Requests that wait for a dialog or for the shortcuts.
+    picking: Option<Picking>
+    saving: Vec<u64>
+    media: str
+    /// Where Steam keeps wallpapers, or nothing.
+    steam: str
+    server: Urls
+    key: str
+}
+
+struct Picking { id: u64, what: str }
+
+@derive(std.Json)
+struct Urls { app: str, web: str }
+
+/// A request from the page.
+@derive(std.Json)
+struct Request {
+    key: str
+    id: u64
+    cmd: str
+    args: Args
+}
+
+@derive(std.Json)
+struct Args {
+    id: Option<i64> = .None
+    title: str = ""
+    done: bool = false
+    settings: Option<tidemark.settings.Settings> = .None
+    name: str = ""
+    volume: f32 = 0.0
+    zip: bool = false
+    index: u64 = 0
+    @std.Json(rename: "videoId") video_id: Option<str> = .None
+    @std.Json(rename: "listId") list_id: Option<str> = .None
+    mode: str = ""
+    url: str = ""
+}
+
+fn Core.snapshot(c: Core, now: i64) -> Snapshot {
+    Snapshot {
+        phase: c.timer.phase, status: c.timer.status, remaining_ms: c.timer.remaining(now), duration_ms: c.timer.duration_ms
+        ends_at: c.timer.running_until(), round: c.timer.round(c.settings.rounds), rounds: c.settings.rounds
+        done: c.timer.done_in_cycle, active_task: c.active_task
+    }
+}
+
+/// Wall-clock time. It keeps moving during sleep, unlike other clocks on macOS.
+fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+fn today() -> std.time.Date needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    std.time.at_offset(now, std.sys.Clock.zone_offset(now) ?? 0).date
+}
+
+fn log(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("tidemark: $text") }
+
+fn Core.save_timer(c: Core) needs { sql.Db, std.sys.Stdio } {
+    try {
+        tidemark.db.set("timer", c.timer)?
+        tidemark.db.set("active_task", c.active_task)?
+    } catch { e => log("$e") }
+}
+
+enum Action { Toggle, Skip, Reset }
+
+/// The one way the timer changes, whether from the window, tray or a shortcut.
+fn act(mut c: Core, action: Action) needs { sql.Db, tidemark.shell.Shell, std.sys.Clock, std.sys.Stdio } {
+    let (now, plan) = (now_ms(), c.settings.plan())
+    // If the session ran out just before the click, it still counts.
+    let ended = c.timer.tick(now, plan)
+    if ended.is_none() {
+        match action {
+            .Toggle => c.timer.toggle(now)
+            .Reset => c.timer.reset(plan)
+            .Skip => { ended = c.timer.skip(now, plan) }
+        }
+    }
+    finish(c, ended)
+}
+
+/// Saves, and tells everyone what changed.
+fn finish(c: Core, ended: Option<tidemark.timer.Ended>) needs { sql.Db, tidemark.shell.Shell, std.sys.Clock, std.sys.Stdio } {
+    if ended is .Some(e) {
+        // A few seconds of an instantly skipped session is not worth keeping.
+        if e.completed || e.active_ms >= 60_000 {
+            tidemark.db.record(e, std.time.format_date(today()), c.active_task) catch { e => log("$e") }
+        }
+    }
+    c.save_timer()
+    publish(c)
+    if ended is .Some(e) { announce(c, e) }
+}
+
+fn publish(c: Core) needs { tidemark.shell.Shell, std.sys.Clock } {
+    let s = c.snapshot(now_ms())
+    tidemark.shell.tell("timer", std.json.encode(s))
+    let secs = s.shown_secs()
+    let rest = secs % 60
+    let clock = "${secs / 60}:${if rest < 10 { "0" } else { "" }}$rest"
+    let label = match s.phase { .Focus => "Focus", .ShortBreak => "Short break", .LongBreak => "Long break" }
+    let button = match s.status { .Running => "Pause", .Paused => "Resume", .Idle => "Start" }
+    let active = s.status != .Idle
+    tidemark.shell.send("t", "$label  $clock\0${if active { clock } else { "" }}\0$button")
+    if std.os.target() is .Windows {
+        tidemark.shell.send_bytes("i", if active { tidemark.tray.minutes(secs) } else { tidemark.tray.idle() })
+    }
+    tidemark.shell.send("a", if s.status == .Running { "1" } else { "0" })
+}
+
+fn announce(c: Core, ended: tidemark.timer.Ended) needs { tidemark.shell.Shell, std.sys.Clock } {
+    tidemark.shell.tell("session-ended", "${ended.completed}")
+    if !ended.completed { return }
+    play(c.settings.sound, c.settings.sound_volume)
+    if !c.settings.notify { return }
+    let next = c.snapshot(now_ms())
+    let mins = next.duration_ms / 60_000
+    let title = if ended.phase == .Focus { "Focus done" } else { "Break over" }
+    let body = if ended.phase != .Focus { "Next focus is $mins min." }
+        else if next.phase == .LongBreak { "Take a long break, $mins min." }
+        else { "Take a break, $mins min." }
+    if next.status == .Running { body.push(" It has started.") }
+    tidemark.shell.send("n", "$title\0$body")
+}
+
+fn play(name: str, volume: f32) needs { tidemark.shell.Shell } {
+    if tidemark.sound.render(name) is .Some(s) {
+        tidemark.shell.send_bytes("w", tidemark.sound.wav(s, volume).view_of())
+    }
+}
+
+@derive(std.Json)
+struct Shown { id: i64, name: str, file: str, kind: str, clicks: bool }
+
+fn backgrounds(c: Core) -> str needs { sql.Db, std.sys.Fs } fails { sql.Error } {
+    let out: Vec<Shown> = []
+    for b in tidemark.db.backgrounds()? {
+        let clicks = false
+        if b.kind == "web" && tidemark.wallpaper.manifest(tidemark.server.folder_of(c.media, b.file)) is .Some(m) {
+            clicks = std.text.eq_ignore_ascii_case(tidemark.wallpaper.text_at(m, "type"), "web")
+        }
+        out.push(Shown { id: b.id, name: b.name.clone(), file: b.file.clone(), kind: b.kind.clone(), clicks })
+    }
+    std.json.encode(out)
+}
+
+@derive(std.Json)
+struct Found {
+    title: str
+    kind: Option<tidemark.wallpaper.Kind>
+    problem: Option<str>
+}
+
+fn found_json(list: Vec<tidemark.wallpaper.Project>) -> str {
+    std.json.encode(list.map({ p => Found { title: p.title.clone(), kind: p.kind.clone(), problem: p.problem.clone() } }))
+}
+
+/// Asks for files. The answer comes later, see `picked`.
+fn pick(mut c: Core, id: u64, what: str, kind: str, title: str, start: str, endings: str) needs { tidemark.shell.Shell } {
+    // One dialog at a time. A second request just stops the first one's wait.
+    if c.picking is .Some(p) { tidemark.shell.answer(p.id, true, "null") }
+    c.picking = .Some(Picking { id, what: what.clone() })
+    tidemark.shell.send("o", "$kind\0$title\0$start\0$endings")
+}
+
+fn picked(mut c: Core, paths: Vec<str>, todo: std.sync.Channel<tidemark.jobs.Job>)
+    needs { sql.Db, tidemark.shell.Shell, std.sys.Fs, std.tasks.Tasks }
+{
+    let .Some(p) = c.picking else { return }
+    let (id, what) = (p.id, p.what.clone())
+    c.picking = .None
+    if paths.is_empty() {
+        tidemark.shell.answer(id, true, "null")
+        return
+    }
+    let first = paths[0].clone()
+    let work: tidemark.jobs.Work = match what {
+        "files" => .Files(paths.clone())
+        "zip" => .Unzip(first)
+        "folder" => .Look(first)
+        _ => {
+            for f in [first.clone(), std.path.join(first, "assets")] {
+                if tidemark.scene.is_assets(f) {
+                    tidemark.db.set("assets", f) ?? ()
+                    tidemark.shell.answer(id, true, std.json.encode(f))
+                    return
+                }
+            }
+            tidemark.shell.answer(id, false, std.json.encode("That isn't Wallpaper Engine's assets folder. It has a folder called materials in it."))
+            return
+        }
+    }
+    let _ = todo.try_send(tidemark.jobs.Job { id: .Some(id), work })
+}
+
+fn dropped(paths: Vec<str>, todo: std.sync.Channel<tidemark.jobs.Job>) needs { std.sys.Fs, std.tasks.Tasks } {
+    let work: tidemark.jobs.Work = .Files(paths.clone())
+    for p in paths {
+        if tidemark.wallpaper.ending(p) == "zip" { work = .Unzip(p.clone()); break }
+        if tidemark.wallpaper.is_dir(p) { work = .Look(p.clone()); break }
+    }
+    let _ = todo.try_send(tidemark.jobs.Job { id: .None, work })
+}
+
+/// A job finished. Its new files go into the list, and the page hears about it.
+fn job_done(mut c: Core, move done: tidemark.jobs.Done, files: std.sync.Shared<std.sync.Mutex<Map<i64, str>>>) needs { sql.Db, tidemark.shell.Shell } {
+    let last: Option<i64> = .None
+    let problem = done.problem.clone()
+    for f in done.fresh {
+        let id = tidemark.db.add_background(f.name, f.file, f.kind) catch { e => { problem = .Some("$e"); continue } }
+        std.sync.Shared.with_mutex(files, { mut m => { let _ = m.insert(id, f.file.clone()) } })
+        last = .Some(id)
+    }
+    if !done.fresh.is_empty() { tidemark.shell.tell("backgrounds-changed", "null") }
+    if problem is .Some(text) {
+        let text = std.json.encode(text)
+        if done.id is .Some(id) { tidemark.shell.answer(id, false, text) }
+        else { tidemark.shell.tell("dropped", "{\"Err\":$text}") }
+        return
+    }
+    if done.found is .Some(list) {
+        let json = found_json(list)
+        c.found = list.clone()
+        if done.id is .Some(id) { tidemark.shell.answer(id, true, json) }
+        else { tidemark.shell.tell("wallpapers-found", json) }
+        return
+    }
+    let json = std.json.encode(last)
+    if done.id is .Some(id) { tidemark.shell.answer(id, true, json) }
+    else { tidemark.shell.tell("dropped", "{\"Ok\":$json}") }
+}
+
+fn tasks_changed(c: Core) -> Option<str> needs { sql.Db, tidemark.shell.Shell, std.sys.Clock, std.sys.Stdio } fails { sql.Error } {
+    c.save_timer()
+    publish(c)
+    .Some(std.json.encode(tidemark.db.tasks()?))
+}
+
+/// Does what the page asked, and gives its answer as JSON. Nothing when the
+/// answer comes later.
+fn run(mut c: Core, r: Request, files: std.sync.Shared<std.sync.Mutex<Map<i64, str>>>, todo: std.sync.Channel<tidemark.jobs.Job>) -> Option<str>
+    needs { sql.Db, tidemark.shell.Shell, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
+    fails { sql.Error, tidemark.jobs.Said }
+{
+    let a = r.args
+    let id = a.id ?? 0
+    match r.cmd {
+        "boot" => {
+            let mac = std.os.target() is .MacOs
+            .Some("{\"timer\":${std.json.encode(c.snapshot(now_ms()))},\"settings\":${std.json.encode(c.settings)},\"shortcut_errors\":${std.json.encode(c.shortcut_errors)},\"server\":${std.json.encode(c.server)},\"sounds\":${std.json.encode(tidemark.sound.NAMES.to_vec())},\"mac\":$mac}")
+        }
+        "timer_toggle" => { act(mut c, .Toggle); .Some("null") }
+        "timer_skip" => { act(mut c, .Skip); .Some("null") }
+        "timer_reset" => { act(mut c, .Reset); .Some("null") }
+        "save_settings" => {
+            let .Some(given) = a.settings else { fail tidemark.jobs.Said { text: "Those settings could not be read." } }
+            let new = given.clone()
+            new.sanitize()
+            tidemark.db.set("settings", new)?
+            let old = std.mem.replace(mut c.settings, new)
+            c.timer.apply_plan(c.settings.plan())
+            tidemark.shell.send("h", if c.settings.close_to_tray { "1" } else { "0" })
+            c.save_timer()
+            publish(c)
+            let s = c.settings
+            if old.shortcuts_on != s.shortcuts_on || old.shortcut_toggle != s.shortcut_toggle || old.shortcut_skip != s.shortcut_skip {
+                c.saving.push(r.id)
+                send_shortcuts(c)
+                return .None
+            }
+            .Some(saved(c))
+        }
+        "preview_sound" => { play(a.name, std.f32.clamp(a.volume, 0.0, 1.0)); .Some("null") }
+        "tasks" => .Some(std.json.encode(tidemark.db.tasks()?))
+        "add_task" => {
+            let title = a.title.trim()
+            if title.is_empty() { fail tidemark.jobs.Said { text: "Type a task name first." } }
+            let new = tidemark.db.add_task(title)?
+            if c.active_task.is_none() { c.active_task = .Some(new) }
+            tasks_changed(c)?
+        }
+        "set_task" => {
+            tidemark.db.set_task(id, a.title.trim(), a.done)?
+            if a.done && c.active_task == .Some(id) { c.active_task = .None }
+            tasks_changed(c)?
+        }
+        "delete_task" => {
+            tidemark.db.delete_task(id)?
+            if c.active_task == .Some(id) { c.active_task = .None }
+            tasks_changed(c)?
+        }
+        "choose_task" => {
+            c.active_task = a.id
+            let _ = tasks_changed(c)?
+            .Some("null")
+        }
+        "stats" => .Some(std.json.encode(tidemark.db.stats(today())?))
+        "backgrounds" => .Some(backgrounds(c)?)
+        "delete_background" => {
+            if tidemark.db.background_file(id)? is .Some(file) {
+                tidemark.db.delete_background(id)?
+                std.sync.Shared.with_mutex(files, { mut m => { let _ = m.remove(id) } })
+                // A web wallpaper is a folder in here, "<random name>/<its page>".
+                if file.contains("/") { std.sys.Fs.remove_tree(tidemark.server.folder_of(c.media, file)) ?? () }
+                else { std.sys.Fs.remove(std.path.join(c.media, file)) ?? () }
+            }
+            .Some(backgrounds(c)?)
+        }
+        "wallpaper_options" => {
+            let .Some(file) = tidemark.db.background_file(id)? else { return .Some("null") }
+            .Some(tidemark.wallpaper.options(tidemark.server.folder_of(c.media, file)).encode())
+        }
+        "import_backgrounds" => {
+            let endings = "${std.text.join(tidemark.wallpaper.VIDEO.to_vec(), ",")},${std.text.join(tidemark.wallpaper.IMAGE.to_vec(), ",")}"
+            pick(mut c, r.id, "files", "files", "Choose videos or images", "", endings)
+            .None
+        }
+        "find_wallpapers" => {
+            if a.zip { pick(mut c, r.id, "zip", "file", "Choose a zip file", "", "zip") }
+            else { pick(mut c, r.id, "folder", "folder", "Choose a Wallpaper Engine folder", c.steam, "") }
+            .None
+        }
+        "add_wallpaper" => {
+            if a.index >= c.found.len() { fail tidemark.jobs.Said { text: "That wallpaper is no longer in the list." } }
+            let project = c.found[a.index].clone()
+            let _ = todo.try_send(tidemark.jobs.Job { id: .Some(r.id), work: .Add { project, assets: assets(c) } })
+            .None
+        }
+        "assets_folder" => .Some(std.json.encode(assets(c)))
+        "choose_assets" => {
+            pick(mut c, r.id, "assets", "folder", "Choose Wallpaper Engine's assets folder", "", "")
+            .None
+        }
+        "music" => .Some(std.json.encode(tidemark.db.music()?))
+        "save_music" => {
+            tidemark.db.save_music(a.name, a.video_id.clone(), a.list_id.clone())?
+            .Some(std.json.encode(tidemark.db.music()?))
+        }
+        "rename_music" => {
+            tidemark.db.rename_music(id, a.name.trim())?
+            .Some(std.json.encode(tidemark.db.music()?))
+        }
+        "delete_music" => {
+            tidemark.db.delete_music(id)?
+            .Some(std.json.encode(tidemark.db.music()?))
+        }
+        "set_mode" => {
+            tidemark.shell.send("f", if a.mode == "focus" { "1" } else { "0" })
+            .Some(std.json.encode(a.mode))
+        }
+        "plugin:opener|open_url" => {
+            // The page may only open YouTube.
+            if a.url.starts_with("https://www.youtube.com/") { tidemark.shell.send("u", a.url) }
+            .Some("null")
+        }
+        "drag" => { tidemark.shell.send("m", "0"); .Some("null") }
+        "zoom" => { tidemark.shell.send("m", "1"); .Some("null") }
+        _ => fail tidemark.jobs.Said { text: "Unknown request." }
+    }
+}
+
+/// The user's own copy of Wallpaper Engine's shared pictures, if they chose one
+/// and it is still there.
+fn assets(_c: Core) -> Option<str> needs { sql.Db, std.sys.Fs } {
+    let .Some(f) = tidemark.db.get<str>("assets") else { return .None }
+    if tidemark.scene.is_assets(f) { .Some(f) } else { .None }
+}
+
+fn send_shortcuts(c: Core) needs { tidemark.shell.Shell } {
+    let s = c.settings
+    tidemark.shell.send("k", if s.shortcuts_on { "${s.shortcut_toggle}\0${s.shortcut_skip}" } else { "\0" })
+}
+
+fn saved(c: Core) -> str {
+    "{\"settings\":${std.json.encode(c.settings)},\"shortcut_errors\":${std.json.encode(c.shortcut_errors)}}"
+}
+
+/// Takes one message after another, and checks the clock in between.
+fn live(mut c: Core, files: std.sync.Shared<std.sync.Mutex<Map<i64, str>>>, todo: std.sync.Channel<tidemark.jobs.Job>)
+    needs { sql.Db, tidemark.shell.Shell, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
+{
+    let shown: i64 = -1
+    while true {
+        if tidemark.shell.next(100) is .Some(m) {
+            match m.what {
+                "c" => {
+                    let r = std.json.decode<Request>(m.text) catch { e => { log("bad request: $e"); continue } }
+                    // Wallpapers and other pages do not know the key.
+                    if r.key != c.key { continue }
+                    let out = try { run(mut c, r, files, todo)? } catch {
+                        tidemark.jobs.Said { text } => { tidemark.shell.answer(r.id, false, std.json.encode(text)); continue }
+                        e => { tidemark.shell.answer(r.id, false, std.json.encode("$e")); continue }
+                    }
+                    if out is .Some(json) { tidemark.shell.answer(r.id, true, json) }
+                }
+                "p" => picked(mut c, tidemark.shell.parts(m.text), todo)
+                "d" => dropped(tidemark.shell.parts(m.text), todo)
+                "r" => {
+                    let done = std.json.decode<tidemark.jobs.Done>(m.text) catch { e => { log("bad result: $e"); continue } }
+                    job_done(mut c, move done, files)
+                }
+                "k" => match m.text {
+                    "toggle" => act(mut c, .Toggle)
+                    "skip" => act(mut c, .Skip)
+                    _ => act(mut c, .Reset)
+                }
+                "v" => tidemark.shell.tell("visible", if m.text == "1" { "true" } else { "false" })
+                "f" => tidemark.shell.tell("mode", if m.text == "1" { "\"focus\"" } else { "\"normal\"" })
+                "e" => {
+                    c.shortcut_errors = tidemark.shell.parts(m.text)
+                    for id in c.saving { tidemark.shell.answer(id, true, saved(c)) }
+                    c.saving = []
+                }
+                "q" => {
+                    c.timer.pause(now_ms())
+                    c.save_timer()
+                    tidemark.shell.send("q", "")
+                    return
+                }
+                _ => {}
+            }
+        }
+        // Checks the clock often, but only tells the window when the shown second changes.
+        if c.timer.status != .Running { continue }
+        let ended = c.timer.tick(now_ms(), c.settings.plan())
+        if ended.is_some() { finish(c, ended) }
+        else {
+            let secs = c.snapshot(now_ms()).shown_secs()
+            if secs != shown { publish(c) }
+            shown = secs
+        }
+    }
+}
+
+fn data_dir() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    let base = match std.os.target() {
+        .Windows => std.sys.Env.var_non_empty("APPDATA") ?? ""
+        .MacOs => std.path.join(home, "Library/Application Support")
+        _ => std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? std.path.join(home, ".local/share")
+    }
+    std.path.join(base, "com.tidemark.desktop")
+}
+
+/// The first time, keeps a copy of the database that the older app wrote.
+fn back_up(dir: str) needs { std.sys.Fs } {
+    let (now, copy) = (std.path.join(dir, "tidemark.db"), std.path.join(dir, "tidemark-before-0.3.db"))
+    if !(std.sys.Fs.exists(now) ?? false) || (std.sys.Fs.exists(copy) ?? true) { return }
+    let _ = std.sys.Fs.copy_file("$now-wal", "$copy-wal") ?? 0
+    let _ = std.sys.Fs.copy_file(now, copy) ?? 0
+}
+
+struct Failed { text: str }
+
+const SERVERS: u64 = 24
+
+pub fn main() -> u8 {
+    let home = provide { std.sys.Host, std.os.Libc } { resources() }
+    provide { std.sys.Host, std.tasks.PoolTasks, tidemark.shell.Shell } {
+        try {
+            start(home)?
+            0
+        } catch {
+            Failed { text } => { log("could not start: $text"); 1 }
+            tidemark.jobs.Said { text } => { log("could not start: $text"); 1 }
+            std.sys.IoError { path, kind } => { log("could not start: $path $kind"); 1 }
+            std.Malformed { .. } => { log("could not start: a file is damaged"); 1 }
+        }
+    }
+}
+
+fn start(home: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, tidemark.shell.Shell }
+    fails { Failed, tidemark.jobs.Said, std.sys.IoError, std.Malformed }
+{
+    let dir = data_dir()
+    let media = std.path.join(dir, "backgrounds")
+    std.sys.Fs.make_dir_all(media)?
+    let engine = std.path.join(home, "engine")
+    let key = tidemark.jobs.random_name(16)?
+    let script = "window.__tide={key:'$key',post(t){(window.chrome?.webview??window.webkit.messageHandlers.tide).postMessage(t)}}"
+    let opened = tidemark.shell.Shell.open(std.bytes.of_str(std.path.join(home, "page")), std.bytes.of_str(dir), std.bytes.of_str(script))
+    if opened == 0 { return }
+    if opened < 0 { fail Failed { text: "no window" } }
+    let old = tidemark.jobs.unpack_dir(media)
+    if tidemark.wallpaper.is_dir(old) { std.sys.Fs.remove_tree(old) ?? () }
+    back_up(dir)
+
+    let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    let setup = tidemark.server.Setup {
+        port: std.sys.Net.local_port(listener)?, app: tidemark.jobs.random_name(16)?, web: tidemark.jobs.random_name(16)?
+        media: media.clone(), player: std.sys.Fs.read_text(std.path.join(engine, "player.html"))?
+        bridge: std.sys.Fs.read_text(std.path.join(engine, "wallpaper_bridge.js"))?, scene: ""
+    }
+    let steam = tidemark.wallpaper.steam_folder() ?? ""
+    let files = std.sync.Shared.new_mutex<Map<i64, str>>(Map.new())
+    let todo = std.sync.Channel.new<tidemark.jobs.Job>(0)
+    scope {
+        let forks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..SERVERS { forks.push_linear(fork { tidemark.server.work(listener, setup, files) }) }
+        forks.push_linear(fork { tidemark.jobs.work(todo, media, engine) })
+        forks.push_linear(fork { brain(dir, media, steam, setup, key, files, todo) })
+        // Leaves only by ending the app, once the timer is saved.
+        tidemark.shell.Shell.run()
+        Vec.drain_with(move forks) { move t => t.cancel() }
+    }
+    std.sync.Channel.release(move todo)
+    std.sync.Shared.release_mutex(move files)
+}
+
+/// The thread that owns the timer and the database.
+fn brain(dir: str, media: str, steam: str, setup: tidemark.server.Setup, key: str, files: std.sync.Shared<std.sync.Mutex<Map<i64, str>>>, todo: std.sync.Channel<tidemark.jobs.Job>)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, tidemark.shell.Shell }
+{
+    try {
+        provide { sql.sqlite.Open(std.path.join(dir, "tidemark.db"), .{}) } {
+            tidemark.db.prepare()?
+            for b in tidemark.db.backgrounds()? {
+                std.sync.Shared.with_mutex(files, { mut m => { let _ = m.insert(b.id, b.file.clone()) } })
+            }
+            let settings = tidemark.db.get<tidemark.settings.Settings>("settings") ?? tidemark.settings.Settings.new()
+            settings.sanitize()
+            let plan = settings.plan()
+            let timer = tidemark.db.get<tidemark.timer.Timer>("timer") ?? tidemark.timer.Timer.new(plan)
+            timer.restore(now_ms(), plan)
+            let url = "http://localhost:${setup.port}"
+            let c = Core {
+                timer, settings, active_task: tidemark.db.get<Option<i64>>("active_task") ?? .None
+                shortcut_errors: [], found: [], picking: .None, saving: [], media: media.clone(), steam: steam.clone()
+                server: Urls { app: "$url/${setup.app}", web: "$url/${setup.web}" }, key: key.clone()
+            }
+            if !(std.os.target() is .Windows) { tidemark.shell.send_bytes("i", tidemark.tray.idle()) }
+            tidemark.shell.send("h", if c.settings.close_to_tray { "1" } else { "0" })
+            send_shortcuts(c)
+            publish(c)
+            live(mut c, files, todo)
+        }
+    } catch {
+        e => { log("the database could not be opened: $e"); tidemark.shell.send("q", "") }
+    }
+}
+
+/// The page and the wallpaper player, which come with the app.
+fn resources() -> str needs { std.sys.Env, std.os.Libc } {
+    if std.sys.Env.var_non_empty("TIDEMARK_RESOURCES") is .Some(r) { return r }
+    let exe = std.os.self_path() ?? ""
+    let dir = std.path.parent(exe) ?? "."
+    if std.os.target() is .MacOs { std.path.join(std.path.parent(dir) ?? dir, "Resources") } else { std.path.join(dir, "resources") }
+}

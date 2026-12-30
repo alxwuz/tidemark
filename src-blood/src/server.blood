@@ -1,0 +1,273 @@
+//! A tiny loopback web server.
+//!
+//! YouTube refuses to play inside pages without a normal web origin and
+//! referrer (error 153), which is what an app's own page is. So the player page
+//! is served from http://localhost instead. Imported backgrounds are served here
+//! too, because it supports seeking on every platform.
+//!
+//! It listens only on this computer, and every path starts with a secret that
+//! changes at each launch, so other pages and programs cannot read from it.
+namespace tidemark.server
+
+pub struct Setup {
+    pub port: u16
+    /// Opens the player page and imported files.
+    pub app: str
+    /// Opens web wallpapers. They are other people's code and can see their own
+    /// address, so they get a separate secret that opens nothing else.
+    pub web: str
+    /// Where imported files are.
+    pub media: str
+    pub player: str
+    pub bridge: str
+    /// The current scene player, for scenes that were added earlier.
+    pub scene: str
+}
+
+pub struct Ask {
+    pub method: str
+    pub path: str
+    pub host: str
+    pub range: str
+}
+
+pub struct Answer {
+    pub status: u32
+    pub headers: str
+    pub text: str
+    /// A file to send in place of `text`, and which part of it.
+    pub file: str = ""
+    pub from: u64 = 0
+    pub len: u64 = 0
+}
+
+fn missing() -> Answer { Answer { status: 404, headers: "", text: "" } }
+
+/// `files` says which file each background is. The app keeps it up to date.
+///
+/// Answers one connection after another. Several of these run side by side.
+pub fn work(listener: std.os.Fd, setup: Setup, files: std.sync.Shared<std.sync.Mutex<Map<i64, str>>>) needs { std.sys.Net, std.sys.Fs } {
+    while true {
+        let conn: std.os.Fd = std.sys.Net.accept(listener) catch { _ => continue }
+        defer std.sys.Net.close_quiet(move conn)
+        // A page that goes away while a video is on its way is normal.
+        talk(conn, setup, files) catch { _ => () }
+    }
+}
+
+fn talk(conn: std.os.Fd, setup: Setup, files: std.sync.Shared<std.sync.Mutex<Map<i64, str>>>) needs { std.sys.Net, std.sys.Fs } fails { std.sys.IoError } {
+    let got = std.bytes.Bytes.new()
+    let ask = loop {
+        if std.sys.Net.recv_upto(conn, mut got, 16_384)? == 0 || got.len() > 65_536 { return }
+        if parse(std.text.from_utf8_lossy(got.view_of())) is .Some(a) { break a }
+    }
+    let a = answer(ask, setup, files)
+    let len = if a.file.is_empty() { a.text.len() } else { a.len }
+    let head = "HTTP/1.1 ${a.status} ${reason(a.status)}\r\nContent-Length: $len\r\nConnection: close\r\n${a.headers}\r\n"
+    std.sys.Net.send(conn, std.bytes.of_str(head))?
+    if ask.method == "HEAD" { return }
+    if a.file.is_empty() {
+        std.sys.Net.send(conn, std.bytes.of_str(a.text))?
+        return
+    }
+    let fd: std.os.Fd = std.sys.Fs.open(a.file, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let (at, left) = (a.from, a.len)
+    let part = std.bytes.Bytes.new()
+    while left > 0 {
+        part.clear()
+        let n = std.sys.Fs.read_at(fd, at, if left < 262_144 { left } else { 262_144 }, mut part)?
+        if n == 0 { return }
+        std.sys.Net.send(conn, part.view_of())?
+        at += n
+        left -= n
+    }
+}
+
+fn reason(status: u32) -> str {
+    match status {
+        200 => "OK"
+        206 => "Partial Content"
+        416 => "Range Not Satisfiable"
+        _ => "Not Found"
+    }
+}
+
+/// Nothing until the whole head has arrived.
+pub fn parse(text: str) -> Option<Ask> {
+    if !text.contains("\r\n\r\n") { return .None }
+    let ask = Ask { method: "", path: "", host: "", range: "" }
+    let first = true
+    for line in text.split("\r\n") {
+        if line.is_empty() { break }
+        if first {
+            first = false
+            let parts = line.split(" ")
+            if parts.len() < 2 { return .Some(ask) }
+            ask.method = parts[0].clone()
+            ask.path = (cut(parts[1], "?") ?? (parts[1].clone(), "")).0
+            continue
+        }
+        let .Some(pair) = cut(line, ":") else { continue }
+        match std.text.ascii_lower_str(pair.0) {
+            "host" => { ask.host = pair.1.trim() }
+            "range" => { ask.range = pair.1.trim() }
+            _ => {}
+        }
+    }
+    .Some(ask)
+}
+
+/// Both sides of the first `sep`.
+pub fn cut(text: str, sep: str) -> Option<(str, str)> {
+    let i = text.find(sep) catch { _ => return .None }
+    .Some((text[..i].clone(), text[i + sep.len()..].clone()))
+}
+
+fn after(text: str, start: str) -> Option<str> {
+    if text.starts_with(start) { .Some(text[start.len()..].clone()) } else { .None }
+}
+
+fn file_of(files: std.sync.Shared<std.sync.Mutex<Map<i64, str>>>, id: str) -> Option<str> {
+    let id = std.text.parse_u64(id) catch { _ => return .None }
+    std.sync.Shared.with_mutex(files, { m => m.get_cloned(id.to_i64()) })
+}
+
+/// The folder a web wallpaper was imported as: "<random name>/<its page>".
+pub fn folder_of(media: str, file: str) -> str {
+    if cut(file, "/") is .Some(p) { std.path.join(media, p.0) } else { media.clone() }
+}
+
+const OPEN: str = "Access-Control-Allow-Origin: *\r\n"
+
+fn answer(ask: Ask, setup: Setup, files: std.sync.Shared<std.sync.Mutex<Map<i64, str>>>) -> Answer needs { std.sys.Fs } {
+    // Checking the host stops DNS rebinding.
+    if ask.host != "localhost:${setup.port}" { return missing() }
+    if ask.method != "GET" && ask.method != "HEAD" { return missing() }
+    if after(ask.path, "/${setup.web}/") is .Some(rest) {
+        let .Some(p) = cut(rest, "/") else { return missing() }
+        let .Some(file) = file_of(files, p.0) else { return missing() }
+        return web(ask, setup, file, p.1)
+    }
+    let .Some(rest) = after(ask.path, "/${setup.app}/") else { return missing() }
+    if rest == "player" {
+        return Answer {
+            status: 200, text: setup.player.clone(),
+            headers: "Content-Type: text/html; charset=utf-8\r\nReferrer-Policy: strict-origin-when-cross-origin\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline' https://www.youtube.com; style-src 'unsafe-inline'; frame-src https://www.youtube.com https://www.youtube-nocookie.com\r\n"
+        }
+    }
+    if after(rest, "media/") is .Some(id) {
+        let .Some(file) = file_of(files, id) else { return missing() }
+        return send_file(std.path.join(setup.media, file), ask.range)
+    }
+    // The picture that came with a wallpaper, for the gallery.
+    if after(rest, "preview/") is .Some(id) {
+        let .Some(file) = file_of(files, id) else { return missing() }
+        let folder = folder_of(setup.media, file)
+        let .Some(m) = tidemark.wallpaper.manifest(folder) else { return missing() }
+        let name = tidemark.wallpaper.text_at(m, "preview")
+        let .Some(path) = tidemark.wallpaper.inside(folder, name) else { return missing() }
+        return send_file(path, "")
+    }
+    missing()
+}
+
+/// Serves a path from a web wallpaper's own folder.
+fn web(ask: Ask, setup: Setup, file: str, path: str) -> Answer needs { std.sys.Fs } {
+    // Without a page of its own it is a plain file, which has its own address.
+    let .Some(split) = cut(file, "/") else { return missing() }
+    let entry = split.1.clone()
+    let folder = folder_of(setup.media, file)
+    let .Some(name) = decode(path) else { return missing() }
+    let .Some(full) = tidemark.wallpaper.inside(folder, name) else { return missing() }
+    if tidemark.wallpaper.inside(folder, entry) != .Some(full.clone()) { return send_file(full, ask.range) }
+    let bytes = std.sys.Fs.read(full) catch { _ => return missing() }
+    let html = tidemark.scene.with_player(std.text.from_utf8_lossy(bytes), setup.scene)
+    // The page runs sandboxed with no origin of its own, so its own files need `OPEN`.
+    // Not 'self', which matches nothing in a sandboxed page in WebKit.
+    Answer {
+        status: 200, text: tidemark.wallpaper.with_bridge(html, folder, setup.bridge),
+        headers: "Content-Type: text/html; charset=utf-8\r\nContent-Security-Policy: sandbox allow-scripts; default-src http://localhost:${setup.port} https: data: blob: 'unsafe-inline' 'unsafe-eval'\r\n$OPEN"
+    }
+}
+
+fn send_file(path: str, range: str) -> Answer needs { std.sys.Fs } {
+    let stat = std.sys.Fs.stat(path) catch { _ => return missing() }
+    let total = stat.len
+    let headers = "${OPEN}Content-Type: ${mime(path)}\r\nAccept-Ranges: bytes\r\nX-Content-Type-Options: nosniff\r\n"
+    if range.is_empty() { return Answer { status: 200, headers, text: "", file: path.clone(), len: total } }
+    let .Some(r) = parse_range(range, total) else {
+        return Answer { status: 416, headers: "Content-Range: bytes */$total\r\n", text: "" }
+    }
+    headers.push("Content-Range: bytes ${r.0}-${r.1}/$total\r\n")
+    Answer { status: 206, headers, text: "", file: path.clone(), from: r.0, len: r.1 - r.0 + 1 }
+}
+
+pub fn decode(text: str) -> Option<str> {
+    let b = std.bytes.of_str(text)
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == 37 {
+            if i + 3 > b.len() { return .None }
+            let hex = std.text.from_hex(text[i + 1..i + 3]) catch { _ => return .None }
+            out.push(hex[0])
+            i += 3
+        } else {
+            out.push(b[i])
+            i += 1
+        }
+    }
+    (try std.text.from_utf8(out)).ok()
+}
+
+/// Reads a single "bytes=a-b" range as its first and last byte.
+pub fn parse_range(value: str, total: u64) -> Option<(u64, u64)> {
+    let rest = after(value, "bytes=")?
+    if total == 0 { return .None }
+    let one = (cut(rest, ",") ?? (rest.clone(), "")).0
+    let ends = cut(one, "-")?
+    let (a, b) = (ends.0.trim(), ends.1.trim())
+    let last = total - 1
+    let (start, end) = (0u64, last)
+    if a.is_empty() {
+        let n = std.text.parse_u64(b) catch { _ => return .None }
+        if n == 0 { return .None }
+        start = if n > total { 0 } else { total - n }
+    } else {
+        start = std.text.parse_u64(a) catch { _ => return .None }
+        if !b.is_empty() {
+            let n = std.text.parse_u64(b) catch { _ => return .None }
+            if n < last { end = n }
+        }
+    }
+    if start <= end { .Some((start, end)) } else { .None }
+}
+
+fn mime(path: str) -> str {
+    match tidemark.wallpaper.ending(path) {
+        "mp4" | "m4v" => "video/mp4"
+        "mov" => "video/quicktime"
+        "webm" => "video/webm"
+        "gif" => "image/gif"
+        "png" => "image/png"
+        "webp" => "image/webp"
+        "avif" => "image/avif"
+        "jpg" | "jpeg" => "image/jpeg"
+        "svg" => "image/svg+xml"
+        "html" | "htm" => "text/html; charset=utf-8"
+        "js" | "mjs" => "text/javascript; charset=utf-8"
+        "css" => "text/css; charset=utf-8"
+        "json" => "application/json"
+        "wasm" => "application/wasm"
+        "woff" => "font/woff"
+        "woff2" => "font/woff2"
+        "ttf" => "font/ttf"
+        "otf" => "font/otf"
+        "mp3" => "audio/mpeg"
+        "ogg" => "audio/ogg"
+        "wav" => "audio/wav"
+        "txt" | "frag" | "vert" | "glsl" => "text/plain; charset=utf-8"
+        _ => "application/octet-stream"
+    }
+}

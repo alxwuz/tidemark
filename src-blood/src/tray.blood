@@ -1,0 +1,55 @@
+//! The tray or menu bar picture. macOS shows the time as text beside it.
+//! Windows cannot, so there the minutes are drawn into the picture itself.
+namespace tidemark.tray
+
+const SIZE: u64 = 32
+
+const DIGITS: [[u8; 5]; 10] = [
+    [7, 5, 5, 5, 7], [2, 6, 2, 2, 7], [7, 1, 7, 4, 7], [7, 1, 7, 1, 7], [5, 5, 7, 1, 1]
+    [7, 4, 7, 1, 7], [7, 4, 7, 5, 7], [7, 1, 2, 2, 2], [7, 5, 7, 5, 7], [7, 5, 7, 1, 7]
+]
+
+/// White with the given see-through value, as RGBA.
+fn dot(mut out: Vec<u8>, alpha: f32) {
+    out.push(255); out.push(255); out.push(255)
+    out.push((std.f32.clamp(alpha, 0.0, 1.0) * 255.0).to_u8())
+}
+
+/// Two tide lines in a ring.
+pub fn idle() -> Vec<u8> {
+    let out: Vec<u8> = []
+    for iy in 0..SIZE {
+        for ix in 0..SIZE {
+            let (x, y) = (ix.to_f32(), iy.to_f32())
+            let (dx, dy) = (x - 16.0, y - 16.0)
+            let r = (dx * dx + dy * dy).sqrt()
+            let ring = 1.4 - (r - 13.0).abs()
+            let wave = y - 17.0 - 1.8 * (x * 0.42).sin()
+            dot(mut out, std.f32.max(ring, std.f32.min(wave + 0.5, 12.5 - r)))
+        }
+    }
+    out
+}
+
+/// Whole minutes left, rounded up, so it reads 1 until the very end.
+pub fn minutes(secs: i64) -> Vec<u8> {
+    let left_min = (secs + 59) / 60
+    let text = "${if left_min > 999 { 999i64 } else { left_min }}"
+    let n = text.len()
+    let cell: u64 = if n > 2 { 2 } else { 4 }
+    let width = n * 3 * cell + (n - 1) * cell
+    let (left, top) = ((SIZE - width) / 2, (SIZE - 5 * cell) / 2)
+    let out: Vec<u8> = []
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let on = false
+            if x >= left && y >= top && x < left + width && y < top + 5 * cell {
+                let (cx, cy) = ((x - left) / cell, (y - top) / cell)
+                let digit = (std.text.byte(text, cx / 4) - 48).to_u64()
+                on = cx % 4 < 3 && ((DIGITS[digit][cy].to_u32() >> (2 - cx % 4).to_u32()) & 1) == 1
+            }
+            dot(mut out, if on { 1.0 } else { 0.0 })
+        }
+    }
+    out
+}

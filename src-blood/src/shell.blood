@@ -1,0 +1,49 @@
+//! The window and everything else the operating system does. See shell/shell.h
+//! for what each letter means.
+namespace tidemark.shell
+
+pub shareable extern service Shell {
+    /// 1 when the window is ready, 0 when the app is open already.
+    fn open(ui: [u8], data: [u8], script: [u8]) -> i32 = "tide_open"
+    /// Keeps the window going. Only for the first thread.
+    fn run() = "tide_run"
+    /// The length of the next message, or 0 when none came in time.
+    fn next(wait_ms: u32) -> i64 = "tide_next"
+    fn take(mut out: [u8]) = "tide_take"
+    fn post(what: u32, bytes: [u8]) = "tide_post"
+    fn send(what: u32, bytes: [u8]) = "tide_send"
+}
+
+/// The number of a letter.
+fn letter(what: str) -> u32 { std.text.byte(what, 0).to_u32() }
+
+pub fn send(what: str, text: str) needs { Shell } { Shell.send(letter(what), std.bytes.of_str(text)) }
+
+pub fn send_bytes(what: str, bytes: [u8]) needs { Shell } { Shell.send(letter(what), bytes) }
+
+pub fn post(what: str, text: str) needs { Shell } { Shell.post(letter(what), std.bytes.of_str(text)) }
+
+/// Tells the page that something happened. `json` is its value.
+pub fn tell(name: str, json: str) needs { Shell } { send("j", "window.__tide?.tell?.('$name',$json)") }
+
+pub fn answer(id: u64, ok: bool, json: str) needs { Shell } { send("j", "window.__tide?.answer?.($id,$ok,$json)") }
+
+pub struct Message {
+    pub what: str
+    pub text: str
+}
+
+pub fn next(wait_ms: u32) -> Option<Message> needs { Shell } {
+    let len = Shell.next(wait_ms)
+    if len <= 0 { return .None }
+    let bytes: Vec<u8> = []
+    for _ in 0..len { bytes.push(0) }
+    Shell.take(mut bytes)
+    let text = std.text.from_utf8_lossy(bytes)
+    .Some(Message { what: text[..1].clone(), text: text[1..].clone() })
+}
+
+/// A list the shell sent, each part closed by a zero byte.
+pub fn parts(text: str) -> Vec<str> {
+    text.split("\0").filter({ p => !p.is_empty() })
+}

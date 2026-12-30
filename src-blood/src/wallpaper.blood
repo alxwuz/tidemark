@@ -1,0 +1,220 @@
+//! Reads Wallpaper Engine projects: folders with a project.json inside.
+//!
+//! Video and web wallpapers run as they are. Scenes are converted. Application
+//! wallpapers are Windows programs, so they are listed but cannot be added.
+namespace tidemark.wallpaper
+
+const MOST: u64 = 2000
+/// The most bytes to accept from one zip file.
+const HUGE: u64 = 4_000_000_000
+/// Steam's number for Wallpaper Engine, used as its workshop folder name.
+const STEAM_ID: str = "431960"
+
+@derive(Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Kind {
+    Video
+    Web
+    Scene
+}
+
+@derive(std.Json)
+pub struct Project {
+    pub folder: str
+    pub title: str
+    /// The kind and the file to open. Without them, `problem` says why it cannot be used.
+    pub kind: Option<Kind>
+    pub entry: str
+    pub problem: Option<str>
+}
+
+pub const VIDEO: [str; 4] = ["mp4", "m4v", "mov", "webm"]
+pub const IMAGE: [str; 6] = ["gif", "png", "jpg", "jpeg", "webp", "avif"]
+
+/// The ending of a file name in small letters, or nothing.
+pub fn ending(path: str) -> str {
+    std.text.ascii_lower_str(std.path.extension(path) ?? "")
+}
+
+pub fn is_one_of(list: [str], what: str) -> bool {
+    for x in list { if x == what { return true } }
+    false
+}
+
+/// Finds projects in a folder: the folder itself, or up to three levels down,
+/// so picking one wallpaper, the workshop folder or "projects" all work.
+pub fn find(folder: str) -> Vec<Project> needs { std.sys.Fs } {
+    let found: Vec<Project> = []
+    walk(folder, 3, mut found)
+    found.sort_by_key({ p => (p.kind.is_none(), std.text.ascii_lower_str(p.title)) })
+    found
+}
+
+fn walk(folder: str, depth: u32, mut found: Vec<Project>) needs { std.sys.Fs } {
+    if found.len() >= MOST { return }
+    if read(folder) is .Some(p) {
+        found.push(p)
+        return
+    }
+    if depth == 0 { return }
+    let inside_it = std.sys.Fs.list(folder) ?? Vec.new<std.sys.DirEntry>()
+    for e in inside_it {
+        // The kind does not follow links, so loops are impossible.
+        if e.kind is .Dir { walk(std.path.join(folder, e.name), depth - 1, mut found) }
+    }
+}
+
+pub fn manifest(folder: str) -> Option<std.json.Value> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(std.path.join(folder, "project.json")) catch { _ => return .None }
+    let from: u64 = if text.starts_with("\u{feff}") { 3 } else { 0 }
+    (try std.json.Value.parse(text[from..])).ok()
+}
+
+/// The text at a key, or "".
+pub fn text_at(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" }
+}
+
+/// The settings a wallpaper offers, as its maker wrote them.
+pub fn options(folder: str) -> std.json.Value needs { std.sys.Fs } {
+    let .Some(m) = manifest(folder) else { return .Null }
+    let .Some(general) = m.get_view("general") else { return .Null }
+    let .Some(p) = general.get_view("properties") else { return .Null }
+    p.to_owned()
+}
+
+fn read(folder: str) -> Option<Project> needs { std.sys.Fs } {
+    let json = manifest(folder)?
+    let title = text_at(json, "title").trim()
+    if title.is_empty() { title = std.path.file_name(folder) ?? "Wallpaper" }
+    let name = text_at(json, "file")
+    let file: Option<str> = if name.is_empty() { .None } else { inside(folder, name) }
+    let ext = if file is .Some(f) { ending(f) } else { "" }
+    let wrong: str = ""
+    let kind: Option<Kind> = .None
+    let entry = file.clone() ?? ""
+    match std.text.ascii_lower_str(text_at(json, "type")) {
+        "scene" => {
+            if scene_file(folder, name) is .Some(f) { kind = .Some(.Scene); entry = f }
+            else { wrong = "Its scene file is missing" }
+        }
+        "application" => { wrong = "Application wallpapers are Windows programs" }
+        "video" => {
+            if file.is_none() { wrong = "Its main file is missing" }
+            else if is_one_of(VIDEO, ext) { kind = .Some(.Video) }
+            else { wrong = "This video format can't be played here. Convert it to MP4" }
+        }
+        "web" => {
+            if ext == "html" || ext == "htm" { kind = .Some(.Web) }
+            else { wrong = "Its main file is missing" }
+        }
+        _ => { wrong = "This type of wallpaper isn't supported" }
+    }
+    let problem: Option<str> = if kind.is_none() { .Some(wrong) } else { .None }
+    .Some(Project { folder: folder.clone(), title, kind, entry, problem })
+}
+
+/// The scene's .json, or the .pkg it was packed into.
+fn scene_file(folder: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    let name = if name.is_empty() { "scene.json" } else { name.clone() }
+    if inside(folder, name) is .Some(f) { return .Some(f) }
+    inside(folder, with_ending(name, "pkg"))
+}
+
+pub fn with_ending(path: str, ext: str) -> str {
+    let old = std.path.extension(path) ?? ""
+    let cut = if old.is_empty() { path.len() } else { path.len() - old.len() - 1 }
+    "${path[..cut]}.$ext"
+}
+
+/// Joins a path written by someone else, refusing anything outside the folder.
+pub fn inside(folder: str, relative: str) -> Option<str> needs { std.sys.Fs } {
+    let relative = relative.replace("\\", "/")
+    if relative.starts_with("/") || relative.contains(":") { return .None }
+    for part in relative.split("/") { if part == ".." { return .None } }
+    let root = std.sys.Fs.resolve(folder) catch { _ => return .None }
+    let full = std.sys.Fs.resolve(std.path.join(root, relative)) catch { _ => return .None }
+    let stat = std.sys.Fs.stat(full) catch { _ => return .None }
+    if stat.kind is .File && std.path.is_under_in(std.path.host_flavor(), full, root) { .Some(full) } else { .None }
+}
+
+/// Where Steam keeps downloaded wallpapers on this computer, if it is there.
+pub fn steam_folder() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let roots: Vec<str> = []
+    if std.os.target() is .Windows {
+        for name in ["ProgramFiles(x86)", "ProgramFiles"] {
+            if std.sys.Env.var_non_empty(name) is .Some(p) { roots.push(std.path.join(p, "Steam")) }
+        }
+        for drive in ["C", "D", "E", "F"] {
+            roots.push("$drive:\\SteamLibrary")
+            roots.push("$drive:\\Steam")
+        }
+    } else if std.sys.Env.var_non_empty("HOME") is .Some(home) {
+        roots.push(std.path.join(home, "Library/Application Support/Steam"))
+        roots.push(std.path.join(home, ".local/share/Steam"))
+    }
+    for r in roots {
+        let at = std.path.join(r, "steamapps/workshop/content/$STEAM_ID")
+        if is_dir(at) { return .Some(at) }
+    }
+    .None
+}
+
+pub fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    let s = std.sys.Fs.stat(path) catch { _ => return false }
+    s.kind is .Dir
+}
+
+/// Copies a folder. Links are left out, since they could point anywhere.
+pub fn copy_folder(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(to)?
+    for e in std.sys.Fs.list(from)? {
+        let (a, b) = (std.path.join(from, e.name), std.path.join(to, e.name))
+        if e.kind is .Dir { copy_folder(a, b)? }
+        else if e.kind is .File { let _ = std.sys.Fs.copy_file(a, b)? }
+    }
+}
+
+/// Unpacks a zip into an empty folder. Entries that point outside are skipped.
+pub fn unzip(file: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError, zip.Error } {
+    let limits = zip.Options { max_archive_bytes: HUGE, max_entry_bytes: HUGE, max_inflated_bytes: 2 * HUGE, max_inflate_bytes: HUGE }
+    let bytes = std.sys.Fs.read(file)?
+    let archive = zip.Archive.from_bytes_with(bytes, limits)?
+    let scratch = zip.DecodeScratch.new()
+    let out: Vec<u8> = []
+    for i in 0..archive.entries().len() {
+        let name = archive.entries()[i].path.replace("\\", "/")
+        if name.ends_with("/") || !stays_inside(name) { continue }
+        let target = std.path.join(to, name)
+        std.sys.Fs.make_dir_all(std.path.parent(target) ?? to)?
+        out.clear()
+        let _ = archive.bytes_at_into(i, limits, mut scratch, mut out)?
+        let fd: std.os.Fd = std.sys.Fs.open(target, .Truncate)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, out)?
+    }
+}
+
+fn stays_inside(name: str) -> bool {
+    if name.starts_with("/") || name.contains(":") { return false }
+    for part in name.split("/") { if part == ".." { return false } }
+    true
+}
+
+/// Adds the parts of Wallpaper Engine's browser API that web wallpapers expect.
+/// `bridge` is the script that provides them.
+pub fn with_bridge(html: str, folder: str, bridge: str) -> str needs { std.sys.Fs } {
+    // "<" is escaped so a property cannot close the script tag.
+    let properties = options(folder).encode().replace("<", "\\u003c")
+    let script = bridge.replace("__PROPERTIES__", properties)
+    // First thing in the page, but after the doctype to stay in standards mode.
+    let lower = std.text.ascii_lower_str(html)
+    let at: u64 = 0
+    for tag in ["<head", "<html", "<!doctype"] {
+        let i = lower.find(tag) catch { _ => continue }
+        let end = std.text.find_from(lower, ">", i) catch { _ => continue }
+        at = end + 1
+        break
+    }
+    "${html[..at]}<script>$script</script>${html[at..]}"
+}
