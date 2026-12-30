@@ -1,0 +1,195 @@
+//! Pure timer logic. Every method takes the current wall-clock time, so the
+//! remaining time always comes from timestamps and survives sleep.
+namespace tidemark.timer
+
+@derive(Copy, Eq, std.Json)
+pub enum Phase {
+    @std.Json(rename: "focus") Focus
+    @std.Json(rename: "short_break") ShortBreak
+    @std.Json(rename: "long_break") LongBreak
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum Status {
+    @std.Json(rename: "idle") Idle
+    @std.Json(rename: "running") Running
+    @std.Json(rename: "paused") Paused
+}
+
+@derive(Copy)
+pub struct Plan {
+    pub focus_ms: i64
+    pub short_ms: i64
+    pub long_ms: i64
+    pub rounds: u32
+    pub auto_breaks: bool
+    pub auto_focus: bool
+}
+
+pub fn Plan.duration(p: Plan, phase: Phase) -> i64 {
+    match phase {
+        .Focus => p.focus_ms
+        .ShortBreak => p.short_ms
+        .LongBreak => p.long_ms
+    }
+}
+
+/// A session that just ended, by running out or by being skipped.
+@derive(Copy, Eq)
+pub struct Ended {
+    pub phase: Phase
+    pub started_at: i64
+    pub ended_at: i64
+    pub active_ms: i64
+    pub completed: bool
+}
+
+/// The fields are saved as JSON under the names the Rust version used.
+@derive(Copy, Eq, std.Json)
+pub struct Timer {
+    pub phase: Phase
+    pub status: Status
+    pub duration_ms: i64
+    /// Only meaningful while running.
+    pub ends_at: i64
+    /// Only meaningful while idle or paused.
+    pub left_ms: i64
+    pub started_at: i64
+    /// Focus rounds finished or skipped since the last long break.
+    pub done_in_cycle: u32
+}
+
+fn at_least_one(n: u32) -> u32 { if n < 1 { 1 } else { n } }
+
+pub fn Timer.new(plan: Plan) -> Timer {
+    Timer {
+        phase: .Focus
+        status: .Idle
+        duration_ms: plan.focus_ms
+        ends_at: 0
+        left_ms: plan.focus_ms
+        started_at: 0
+        done_in_cycle: 0
+    }
+}
+
+/// Clamped to the session length, so a system clock moved backwards can
+/// never show more time than the session has.
+pub fn Timer.remaining(t: Timer, now: i64) -> i64 {
+    let left = if t.status == .Running { t.ends_at - now } else { t.left_ms }
+    std.num.clamp(left, 0, t.duration_ms)
+}
+
+pub fn Timer.running_until(t: Timer) -> Option<i64> {
+    if t.status == .Running { .Some(t.ends_at) } else { .None }
+}
+
+/// The focus round being worked on or just finished, starting at 1.
+pub fn Timer.round(t: Timer, rounds: u32) -> u32 {
+    let n = if t.phase == .Focus { t.done_in_cycle + 1 } else { t.done_in_cycle }
+    std.num.clamp(n, 1, at_least_one(rounds))
+}
+
+pub fn Timer.start(mut t: Timer, now: i64) {
+    if t.status == .Running { return }
+    if t.status == .Idle { t.started_at = now }
+    t.ends_at = now + t.left_ms
+    t.status = .Running
+}
+
+pub fn Timer.pause(mut t: Timer, now: i64) {
+    if t.status == .Running {
+        t.left_ms = t.remaining(now)
+        t.status = .Paused
+    }
+}
+
+pub fn Timer.toggle(mut t: Timer, now: i64) {
+    if t.status == .Running { t.pause(now) } else { t.start(now) }
+}
+
+/// Back to the start of the current session, without counting it.
+pub fn Timer.reset(mut t: Timer, plan: Plan) {
+    let phase = t.phase
+    t.enter(phase, plan)
+}
+
+/// Moves on to the next session. A skipped focus still uses up its round, so
+/// skipping always gets to the long break. It is never counted as completed.
+pub fn Timer.skip(mut t: Timer, now: i64, plan: Plan) -> Option<Ended> {
+    let ended: Option<Ended> = if t.status == .Idle {
+        .None
+    } else {
+        .Some(Ended {
+            phase: t.phase
+            started_at: t.started_at
+            ended_at: now
+            active_ms: t.duration_ms - t.remaining(now)
+            completed: false
+        })
+    }
+    let was_running = t.status == .Running
+    t.advance(plan)
+    if was_running && t.auto(plan) { t.start(now) }
+    ended
+}
+
+/// Call often. Returns the finished session once its end time has passed.
+pub fn Timer.tick(mut t: Timer, now: i64, plan: Plan) -> Option<Ended> {
+    if t.status != .Running || now < t.ends_at { return .None }
+    let ended = Ended {
+        phase: t.phase
+        started_at: t.started_at
+        // After sleep this is when the session really ended, not wake time.
+        ended_at: t.ends_at
+        active_ms: t.duration_ms
+        completed: true
+    }
+    t.advance(plan)
+    if t.auto(plan) { t.start(now) }
+    .Some(ended)
+}
+
+/// New lengths apply at once when idle, otherwise from the next session.
+pub fn Timer.apply_plan(mut t: Timer, plan: Plan) {
+    if t.status == .Idle { t.reset(plan) }
+}
+
+/// After a restart, a session that was running comes back paused.
+pub fn Timer.restore(mut t: Timer, now: i64, plan: Plan) {
+    t.pause(now)
+    if t.status == .Idle || t.left_ms == 0 { t.reset(plan) }
+}
+
+fn Timer.auto(t: Timer, plan: Plan) -> bool {
+    if t.phase == .Focus { plan.auto_focus } else { plan.auto_breaks }
+}
+
+fn Timer.advance(mut t: Timer, plan: Plan) {
+    let rounds = at_least_one(plan.rounds)
+    let next: Phase = match t.phase {
+        .Focus => {
+            t.done_in_cycle += 1
+            if t.done_in_cycle >= rounds { .LongBreak } else { .ShortBreak }
+        }
+        .ShortBreak => {
+            // The rounds setting may have been lowered mid-cycle.
+            if t.done_in_cycle >= rounds { t.done_in_cycle = 0 }
+            .Focus
+        }
+        .LongBreak => {
+            t.done_in_cycle = 0
+            .Focus
+        }
+    }
+    t.enter(next, plan)
+}
+
+fn Timer.enter(mut t: Timer, phase: Phase, plan: Plan) {
+    t.phase = phase
+    t.status = .Idle
+    t.duration_ms = plan.duration(phase)
+    t.left_ms = t.duration_ms
+    t.ends_at = 0
+    t.started_at = 0
+}

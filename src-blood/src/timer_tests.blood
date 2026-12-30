@@ -1,0 +1,209 @@
+namespace tidemark.timer
+
+const MIN: i64 = 60_000
+const T0: i64 = 1_700_000_000_000
+
+fn plan() -> Plan {
+    Plan { focus_ms: 25 * MIN, short_ms: 5 * MIN, long_ms: 15 * MIN, rounds: 4, auto_breaks: false, auto_focus: false }
+}
+
+fn must(e: Option<Ended>) -> Ended fails { NotFound } {
+    let .Some(ended) = e else { fail NotFound {} }
+    ended
+}
+
+fn finish(mut t: Timer, mut now: i64, p: Plan) -> Ended fails { NotFound } {
+    t.start(now)
+    now += t.duration_ms
+    must(t.tick(now, p))?
+}
+
+test "starts idle with full focus" {
+    let t = Timer.new(plan())
+    assert t.phase == Phase.Focus && t.status == Status.Idle
+    assert t.remaining(T0) == 25 * MIN
+    assert t.running_until().is_none()
+}
+
+test "remaining comes from timestamps" {
+    let t = Timer.new(plan())
+    t.start(T0)
+    // No ticks at all in between.
+    assert t.remaining(T0 + 10 * MIN) == 15 * MIN
+    assert t.remaining(T0 + 24 * MIN + 59_500) == 500
+}
+
+test "pause freezes and resume continues" {
+    let p = plan()
+    let t = Timer.new(p)
+    t.start(T0)
+    t.pause(T0 + 5 * MIN)
+    assert t.remaining(T0 + 500 * MIN) == 20 * MIN
+    assert t.tick(T0 + 500 * MIN, p).is_none()
+    t.start(T0 + 500 * MIN)
+    assert t.remaining(T0 + 501 * MIN) == 19 * MIN
+}
+
+test "starting twice does not add time" {
+    let t = Timer.new(plan())
+    t.start(T0)
+    t.start(T0 + 5 * MIN)
+    assert t.remaining(T0 + 5 * MIN) == 20 * MIN
+}
+
+test "does not end early" {
+    let p = plan()
+    let t = Timer.new(p)
+    t.start(T0)
+    assert t.tick(T0 + 25 * MIN - 1, p).is_none()
+    assert t.tick(T0 + 25 * MIN, p).is_some()
+    assert t.tick(T0 + 25 * MIN, p).is_none()
+}
+
+test "waking from sleep ends once at the real end time" {
+    let p = Plan { auto_breaks: true, ..plan() }
+    let t = Timer.new(p)
+    t.start(T0)
+    let wake = T0 + 8 * 60 * MIN
+    let ended = must(t.tick(wake, p))?
+    assert ended.ended_at == T0 + 25 * MIN
+    assert ended.active_ms == 25 * MIN
+    // The break starts when the computer wakes, so none of it is lost.
+    assert t.phase == Phase.ShortBreak
+    assert t.remaining(wake) == 5 * MIN
+}
+
+test "long break after four rounds then cycle restarts" {
+    let p = plan()
+    let t = Timer.new(p)
+    let now = T0
+    for round in 1..=4 {
+        assert t.phase == Phase.Focus && t.round(4) == round
+        finish(mut t, mut now, p)?
+        let want = if round == 4 { Phase.LongBreak } else { Phase.ShortBreak }
+        assert t.phase == want && t.round(4) == round
+        finish(mut t, mut now, p)?
+    }
+    assert t.phase == Phase.Focus && t.round(4) == 1
+}
+
+test "skipped focus uses its round but is not completed" {
+    let p = plan()
+    let t = Timer.new(p)
+    t.start(T0)
+    let e = must(t.skip(T0 + 10 * MIN, p))?
+    assert !e.completed
+    assert e.active_ms == 10 * MIN
+    assert t.phase == Phase.ShortBreak && t.done_in_cycle == 1
+}
+
+test "skipping over and over goes through the whole cycle" {
+    let p = plan()
+    let t = Timer.new(p)
+    for _ in 0..2 {
+        for round in 1..=4 {
+            assert t.phase == Phase.Focus && t.round(4) == round
+            t.skip(T0, p)
+            assert t.phase == if round == 4 { Phase.LongBreak } else { Phase.ShortBreak }
+            t.skip(T0, p)
+        }
+    }
+}
+
+test "active time excludes pauses" {
+    let p = plan()
+    let t = Timer.new(p)
+    t.start(T0)
+    t.pause(T0 + 3 * MIN)
+    t.start(T0 + 60 * MIN)
+    let e = must(t.skip(T0 + 62 * MIN, p))?
+    assert e.active_ms == 5 * MIN
+    assert e.started_at == T0
+}
+
+test "skipping an idle session records nothing" {
+    let p = plan()
+    let t = Timer.new(p)
+    assert t.skip(T0, p).is_none()
+    assert t.phase == Phase.ShortBreak
+}
+
+test "auto start follows each setting" {
+    let p = Plan { auto_breaks: true, ..plan() }
+    let t = Timer.new(p)
+    let now = T0
+    finish(mut t, mut now, p)?
+    assert t.phase == Phase.ShortBreak && t.status == Status.Running
+    now += 5 * MIN
+    must(t.tick(now, p))?
+    assert t.phase == Phase.Focus && t.status == Status.Idle
+}
+
+test "skipping while paused does not auto start" {
+    let p = Plan { auto_breaks: true, ..plan() }
+    let t = Timer.new(p)
+    t.start(T0)
+    t.pause(T0 + MIN)
+    t.skip(T0 + MIN, p)
+    assert t.status == Status.Idle
+}
+
+test "reset restores the same session" {
+    let p = plan()
+    let t = Timer.new(p)
+    t.start(T0)
+    t.reset(p)
+    assert t.phase == Phase.Focus && t.status == Status.Idle
+    assert t.remaining(T0 + MIN) == 25 * MIN
+}
+
+test "new lengths wait for a running session" {
+    let t = Timer.new(plan())
+    let longer = Plan { focus_ms: 50 * MIN, ..plan() }
+    t.apply_plan(longer)
+    assert t.remaining(T0) == 50 * MIN
+    t.start(T0)
+    t.apply_plan(plan())
+    assert t.remaining(T0) == 50 * MIN
+}
+
+test "clock moved backwards never exceeds the session" {
+    let t = Timer.new(plan())
+    t.start(T0)
+    assert t.remaining(T0 - 60 * MIN) == 25 * MIN
+}
+
+test "restart brings a running session back paused" {
+    let p = plan()
+    let t = Timer.new(p)
+    t.start(T0)
+    let back = t
+    back.restore(T0 + 10 * MIN, p)
+    assert back.status == Status.Paused && back.remaining(T0) == 15 * MIN
+    t.restore(T0 + 90 * MIN, p)
+    assert t.status == Status.Idle && t.remaining(T0) == 25 * MIN
+}
+
+test "lowering rounds mid cycle recovers" {
+    let p = plan()
+    let t = Timer.new(p)
+    let now = T0
+    for _ in 0..3 {
+        finish(mut t, mut now, p)?
+        finish(mut t, mut now, p)?
+    }
+    let fewer = Plan { rounds: 2, ..p }
+    assert t.round(2) == 2
+    finish(mut t, mut now, fewer)?
+    assert t.phase == Phase.LongBreak
+    finish(mut t, mut now, fewer)?
+    assert t.done_in_cycle == 0
+}
+
+test "reads a timer saved by the Rust version" {
+    let old = r#"{"phase":"short_break","status":"paused","duration_ms":300000,"ends_at":5,"left_ms":120000,"started_at":7,"done_in_cycle":2}"#
+    let t: Timer = std.json.decode(old)?
+    assert t.phase == Phase.ShortBreak && t.status == Status.Paused
+    assert t.remaining(T0) == 120_000 && t.done_in_cycle == 2
+    assert std.json.encode(t) == old
+}
