@@ -385,6 +385,30 @@
     }
     return texture(n, n, px, true);
   }
+  // Stand-ins for the shared gradients: one that grows from the middle out, and strips of colour.
+  const RAMPS = [
+    [/fire|ferro|swamp/, ['#000000', '#5a0a00', '#d8430c', '#ffb02e', '#fff6d0']],
+    [/ice|ghost/, ['#00040c', '#0b3a78', '#35a4e8', '#c4f1ff', '#ffffff']],
+    [/neon|irid/, ['#1a0633', '#e0218a', '#ff7a3d', '#38e0c8', '#3b6bff']],
+    [/rainbow/, ['#ff2020', '#ffe020', '#20e040', '#20c0ff', '#a040ff', '#ff2080']],
+    [/swipe/, ['#000000', '#ffffff', '#000000']],
+    [/./, ['#000000', '#ffffff']],
+  ];
+  const ramps = {};
+  function gradient(name) {
+    if (!ramps[name]) {
+      const c = document.createElement('canvas'), g = c.getContext('2d');
+      c.width = c.height = 256;
+      const round = /blend_gradient/.test(name);
+      const colours = round ? (/reverse/.test(name) ? ['#ffffff', '#000000'] : ['#000000', '#ffffff']) : RAMPS.find(([words]) => words.test(name))[1];
+      const f = round ? g.createRadialGradient(128, 128, 0, 128, 128, 181) : g.createLinearGradient(0, 0, 256, 0);
+      colours.forEach((colour, i) => f.addColorStop(i / (colours.length - 1), colour));
+      g.fillStyle = f;
+      g.fillRect(0, 0, 256, 256);
+      ramps[name] = texture(256, 256, c, false);
+    }
+    return ramps[name];
+  }
   let plainNoise, normalNoise, white, black, flat;
 
   // ---- pictures ----
@@ -441,13 +465,14 @@
   const compile = makeEffectCompiler(gl);
   const compiled = new Map();
   const quads = {};
-  function quad(w, h) {
-    const key = `${w}x${h}`;
+  function quad(w, h, whole) {
+    const key = whole ? 'whole' : `${w}x${h}`;
     if (!quads[key]) {
       const v = (quads[key] = gl.createVertexArray());
       gl.bindVertexArray(v);
       gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
-      const [x, y] = [w / 2, h / 2];
+      // Steps that place themselves get plain screen corners, the rest get the layer's own size.
+      const [x, y] = whole ? [1, -1] : [w / 2, h / 2];
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-x, y, 0, 0, 0, x, y, 0, 1, 0, -x, -y, 0, 0, 1, x, -y, 0, 1, 1]), gl.STATIC_DRAW);
       gl.enableVertexAttribArray(0);
       gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 20, 0);
@@ -498,7 +523,7 @@
       if (/^util\/(noise|clouds_256|perlin_256)$/.test(name) && !SCENE.textures[name]) return plainNoise;
       if (name === 'util/black') return (black ??= texture(1, 1, new Uint8Array([0, 0, 0, 255])));
       if (/^util\/(flatnormal|noflow)$/.test(name)) return (flat ??= texture(1, 1, new Uint8Array([128, 128, name.endsWith('normal') ? 255 : 0, 255])));
-      return picture(name) ?? (/normal/.test(name) ? normalNoise : null);
+      return picture(name) ?? (/^gradient\//.test(name) ? gradient(name) : /normal/.test(name) ? normalNoise : null);
     };
 
     e.passes.forEach((q, i) => {
@@ -563,7 +588,7 @@
           else if (name === 'g_Frametime') set([engine.frametime]);
           else set([0, 0, 0, 0]);
         }
-        quad(vw, vh);
+        quad(vw, vh, !uniforms.g_ModelViewProjectionMatrix);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         gl.bindVertexArray(wholeScreen);
       }
@@ -587,11 +612,16 @@
     pointer.y += (pointer.toY - pointer.y) * ease;
     input.cursorWorldPosition = new Vec(pointer.x * SCENE.width, (1 - pointer.y) * SCENE.height, 0);
   }
-  function parallax(layer) {
-    if (!read(camera.cameraparallax, false) || layer.parent) return [0, 0];
+  /** How far depth moves a layer at x, y: out from the middle, even with the mouse still, and then with the mouse. */
+  function parallax(layer, x, y) {
+    if (!read(camera.cameraparallax, false)) return [0, 0];
     const [dx, dy] = vector(layer.parallaxDepth, 2, [1, 1]);
-    const k = number(camera.cameraparallaxamount, 0.5) * number(camera.cameraparallaxmouseinfluence, 0.5) * 0.12;
-    return [(0.5 - pointer.x) * SCENE.width * k * dx, (pointer.y - 0.5) * SCENE.height * k * dy];
+    const amount = number(camera.cameraparallaxamount, 0.5);
+    const mouse = number(camera.cameraparallaxmouseinfluence, 0.5) * 0.12;
+    return [
+      (x - SCENE.width / 2 + (0.5 - pointer.x) * SCENE.width * mouse) * amount * dx,
+      (y - SCENE.height / 2 + (pointer.y - 0.5) * SCENE.height * mouse) * amount * dy,
+    ];
   }
 
   // ---- text ----
@@ -876,7 +906,7 @@
       gl.bindBuffer(gl.ARRAY_BUFFER, sprites.buffer);
       [[2, 0], [2, 8], [4, 16]].forEach(([n, at], i) => { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, n, gl.FLOAT, false, 32, at); });
     }
-    const [ma, mb, mc, md, mx, my] = transform(layer), [px, py] = parallax(layer);
+    const [ma, mb, mc, md, mx, my] = transform(layer);
     const cells = info?.frames;
     const ratio = info ? (cells ? cells[0][3] / cells[0][2] * (info.h / info.w) : info.h / info.w) : 1;
     const bright = def.bright ?? 1;
@@ -885,7 +915,7 @@
       const c = Math.cos(turn), s = Math.sin(turn), [u, v, uw, vh] = cells?.[frame % cells.length] ?? [0, 0, 1, 1];
       const corner = (cx, cy) => {
         const lx = x + (cx * w * c - cy * h * ratio * s) / 2, ly = y + (cx * w * s + cy * h * ratio * c) / 2;
-        const sx = ma * lx + mb * ly + mx + px, sy = mc * lx + md * ly + my + py;
+        const sx = ma * lx + mb * ly + mx, sy = mc * lx + md * ly + my;
         data.push(sx / SCENE.width * 2 - 1, 1 - sy / SCENE.height * 2, u + uw * (cx + 1) / 2, v + vh * (1 - cy) / 2, r * bright, g * bright, b * bright, alpha);
       };
       corner(-1, -1); corner(1, -1); corner(1, 1); corner(-1, -1); corner(1, 1); corner(-1, 1);
@@ -1196,13 +1226,17 @@
     return done;
   }
 
-  /** Where a layer sits, with its parents applied: turn and scale, then move. */
+  /** Where a layer sits, with its parents and its depth applied: turn and scale, then move. */
   function transform(layer, depth = 0) {
     const [[x, y], [sx, sy], [, , a]] = as(layer, () => [vector(layer.origin, 3, [0, 0, 0]), vector(layer.scale, 3, [1, 1, 1]), vector(layer.angles, 3, [0, 0, 0])]);
     const c = Math.cos(a), s = Math.sin(a);
     const own = [c * sx, -s * sy, s * sx, c * sy, x, y];
     const parent = byId.get(layer.parent);
-    if (!parent || depth > 16) return own;
+    if (!parent || depth > 16) {
+      // What hangs on a layer moves along with it.
+      if (!layer.fullscreen) parallax(layer, x, y).forEach((by, i) => (own[4 + i] += by));
+      return own;
+    }
     const p = transform(parent, depth + 1);
     return [
       p[0] * own[0] + p[1] * own[2], p[0] * own[1] + p[1] * own[3],
@@ -1235,14 +1269,14 @@
       if (alpha <= 0) continue;
       const drawn = drawLayer(layer);
       if (!drawn) continue;
-      const [w, h] = layerSize(layer), [a, b, c, d, x, y] = transform(layer), [shiftX, shiftY] = parallax(layer);
+      const [w, h] = layerSize(layer), [a, b, c, d, x, y] = transform(layer);
       const det = a * d - b * c;
       if (Math.abs(det) > 1e-9) {
         const bright = number(layer.brightness, 1);
         const out = borrow(canvas.width, canvas.height);
         pass('place', out, [picture.texture, drawn.texture], {
           matrix: [d / det / w, -b / det / w, -c / det / h, a / det / h],
-          offset: [x + shiftX, y + shiftY],
+          offset: [x, y],
           view: [SCENE.width, SCENE.height],
           color: [...(layer.words ? [1, 1, 1] : vector(layer.color, 3, [1, 1, 1])).map((v) => v * bright), alpha],
           mode: number(layer.colorBlendMode, 0) || (layer.additive ? 9 : 0),

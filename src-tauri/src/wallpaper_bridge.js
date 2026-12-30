@@ -31,12 +31,13 @@
       clear: () => { for (const k of Object.keys(data)) delete data[k]; changed(); },
       key: (i) => Object.keys(data)[i] ?? null,
     };
-    return new Proxy(own, {
-      get: (_, k) => (k in own ? own[k] : k === 'length' ? Object.keys(data).length : data[k]),
+    return new Proxy({}, {
+      get: (_, k) => (Object.hasOwn(own, k) ? own[k] : k === 'length' ? Object.keys(data).length : Object.hasOwn(data, k) ? data[k] : undefined),
       set: (_, k, v) => { own.setItem(k, v); return true; },
       deleteProperty: (_, k) => { own.removeItem(k); return true; },
-      has: (_, k) => k in own || k in data,
-      ownKeys: () => [...new Set([...Reflect.ownKeys(own), ...Object.keys(data)])],
+      has: (_, k) => Object.hasOwn(own, k) || Object.hasOwn(data, k),
+      ownKeys: () => Object.keys(data),
+      getOwnPropertyDescriptor: (_, k) => (Object.hasOwn(data, k) ? { value: data[k], writable: true, enumerable: true, configurable: true } : undefined),
     });
   };
   let saving = 0;
