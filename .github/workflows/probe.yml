@@ -17,6 +17,6 @@ jobs:
           python3 -m http.server 1421 -d src-blood/probe >/dev/null 2>&1 &
           cd "$GITHUB_WORKSPACE/src-blood/probe"
           clang -fobjc-arc probe.m -framework AppKit -framework WebKit -o /tmp/probe
-          sleep 1
+          for p in 1420 1421; do until curl -sf localhost:$p/page.html >/dev/null; do sleep 1; done; done
           echo "== as it is now"; /tmp/probe
           echo "== with the change"; /tmp/probe fix

@@ -4,3 +4,4 @@ f.onload=()=>{f.contentWindow.postMessage({to:'tidemark-player',type:'volume',va
 let n=0;addEventListener('message',e=>{const m=e.data;if(m.type==='clip')say('clip '+m.m);else if(m.type==='time'){if(n++%6==0)say('time '+m.at.toFixed(1)+' hidden='+document.hidden)}else say(JSON.stringify(m)+' hidden='+document.hidden)});
 document.addEventListener('visibilitychange',()=>say('visibility '+document.visibilityState));
 </script>
+
