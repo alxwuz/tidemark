@@ -38,7 +38,7 @@ static void showWindow(void) {
 
 // Tells the page when nobody can see it, so it can stop drawing.
 static void checkSeen(void) {
-    BOOL now = window.visible && !window.miniaturized;
+    BOOL now = window.visible && !window.miniaturized && window.occlusionState & NSWindowOcclusionStateVisible;
     if (now == seen) return;
     seen = now;
     tide_tell('v', now ? "1" : "0", 1);
@@ -128,6 +128,10 @@ static void checkSeen(void) {
     checkSeen();
 }
 - (void)windowDidDeminiaturize:(NSNotification *)n {
+    (void)n;
+    checkSeen();
+}
+- (void)windowDidChangeOcclusionState:(NSNotification *)n {
     (void)n;
     checkSeen();
 }
@@ -387,6 +391,7 @@ int32_t tide_open(const uint8_t *ui, size_t ui_len, const uint8_t *data, size_t 
         [c setURLSchemeHandler:tide forURLScheme:@"tauri"];
         c.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
         c.preferences.elementFullscreenEnabled = YES;
+        c.preferences.inactiveSchedulingPolicy = WKInactiveSchedulingPolicyNone;
         [c.userContentController addScriptMessageHandler:tide name:@"tide"];
         NSString *js = [[NSString alloc] initWithBytes:script length:script_len encoding:NSUTF8StringEncoding];
         [c.userContentController addUserScript:[[WKUserScript alloc] initWithSource:js
@@ -395,6 +400,11 @@ int32_t tide_open(const uint8_t *ui, size_t ui_len, const uint8_t *data, size_t 
         NSRect size = NSMakeRect(0, 0, 1120, 720);
         view = [[TidePage alloc] initWithFrame:size configuration:c];
         view.navigationDelegate = tide;
+        // To WebKit a window behind others is hidden, and YouTube then stops its
+        // music. checkSeen stops the background instead. Not a public function,
+        // so it may go away.
+        SEL watch = NSSelectorFromString(@"_setWindowOcclusionDetectionEnabled:");
+        if ([view respondsToSelector:watch]) ((void (*)(id, SEL, BOOL))[view methodForSelector:watch])(view, watch, NO);
         view.inspectable = getenv("TIDEMARK_DEV") != NULL;
         NSColor *sea = [NSColor colorWithSRGBRed:0x0d / 255.0 green:0x22 / 255.0 blue:0x26 / 255.0 alpha:1];
         view.underPageBackgroundColor = sea;
