@@ -266,7 +266,7 @@ static void pick(const char *kind) {
         }
         list[n] = 0;
         types = wide(list);
-        IFileOpenDialog_SetFileTypes(d, 1, &(COMDLG_FILTERSPEC){types, types});
+        IFileOpenDialog_SetFileTypes(d, 1, (&(COMDLG_FILTERSPEC){types, types}));
     }
     DWORD count = 0;
     if (SUCCEEDED(IFileOpenDialog_Show(d, window)) && SUCCEEDED(IFileOpenDialog_GetResults(d, &all)))
@@ -314,7 +314,7 @@ static HRESULT STDMETHODCALLTYPE ask(Object *self, REFIID id, void **out) {
 
 // Files dropped anywhere on the window, also on a wallpaper.
 static BOOL has_files(IDataObject *data) {
-    return IDataObject_QueryGetData(data, &(FORMATETC){CF_HDROP, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL}) == S_OK;
+    return IDataObject_QueryGetData(data, (&(FORMATETC){CF_HDROP, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL})) == S_OK;
 }
 static BOOL files_over;
 static HRESULT STDMETHODCALLTYPE drag_enter(void *self, IDataObject *data, DWORD keys, POINTL at, DWORD *effect) {
@@ -336,7 +336,7 @@ static HRESULT STDMETHODCALLTYPE drag_drop(void *self, IDataObject *data, DWORD 
     (void)self, (void)keys, (void)at;
     STGMEDIUM m;
     *effect = DROPEFFECT_NONE;
-    if (FAILED(IDataObject_GetData(data, &(FORMATETC){CF_HDROP, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL}, &m))) return S_OK;
+    if (FAILED(IDataObject_GetData(data, (&(FORMATETC){CF_HDROP, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL}), &m))) return S_OK;
     HDROP drop = (HDROP)m.hGlobal;
     struct Paths paths = {0};
     UINT count = DragQueryFileW(drop, 0xffffffff, NULL, 0);
@@ -463,7 +463,7 @@ static HRESULT STDMETHODCALLTYPE controller_ready(void *self, HRESULT hr, ICoreW
     ICoreWebView2Controller_AddRef(controller);
     ICoreWebView2Controller2 *c2 = NULL;
     if (SUCCEEDED(ICoreWebView2Controller_QueryInterface(controller, &IID_ICoreWebView2Controller2, (void **)&c2))) {
-        ICoreWebView2Controller2_put_DefaultBackgroundColor(c2, (COREWEBVIEW2_COLOR){255, 0x0d, 0x22, 0x26});
+        ICoreWebView2Controller2_put_DefaultBackgroundColor(c2, ((COREWEBVIEW2_COLOR){255, 0x0d, 0x22, 0x26}));
         ICoreWebView2Controller2_Release(c2);
     }
     ICoreWebView2Controller4 *c4 = NULL;
