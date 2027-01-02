@@ -121,7 +121,7 @@ fn add(p: tidemark.wallpaper.Project, assets: Option<str>, media: str) -> Fresh
         }
         return Fresh { name: p.title.clone(), file: "$name/index.html", kind: "web" }
     }
-    let root = std.sys.Fs.resolve(p.folder) catch { _ => fail Said { text: "That wallpaper's folder is gone." } }
+    let .Some(root) = tidemark.wallpaper.resolve(p.folder) else { fail Said { text: "That wallpaper's folder is gone." } }
     let page = std.path.relative(root, p.entry).replace("\\", "/")
     tidemark.wallpaper.copy_folder(root, dest) catch {
         std.sys.IoError { kind, .. } => {

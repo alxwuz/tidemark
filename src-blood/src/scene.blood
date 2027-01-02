@@ -29,7 +29,7 @@ pub fn is_assets(folder: str) -> bool needs { std.sys.Fs } {
 /// in Steam next to the workshop, or copied beside the wallpaper by hand.
 fn find_assets(folder: str, chosen: Option<str>) -> Option<str> needs { std.sys.Fs } {
     if chosen is .Some(c) { if is_assets(c) { return .Some(c.clone()) } }
-    let up = std.sys.Fs.resolve(folder) catch { _ => return .None }
+    let .Some(up) = tidemark.wallpaper.resolve(folder) else { return .None }
     for _ in 0..6 {
         for place in ["assets", "common/wallpaper_engine/assets"] {
             let a = std.path.join(up, place)

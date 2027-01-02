@@ -127,13 +127,22 @@ pub fn with_ending(path: str, ext: str) -> str {
     "${path[..cut]}.$ext"
 }
 
+/// The real path of something that exists.
+pub fn resolve(path: str) -> Option<str> needs { std.sys.Fs } {
+    let full = (try std.sys.Fs.resolve(path)).ok()?
+    // Windows answers with "\\?\C:\...", where "/" does not split folders.
+    if !(std.os.target() is .Windows) || !full.starts_with("\\\\?\\") || full.starts_with("\\\\?\\UNC") { return .Some(full) }
+    let plain: str = full[4..].clone()
+    .Some(plain.replace("\\", "/"))
+}
+
 /// Joins a path written by someone else, refusing anything outside the folder.
 pub fn inside(folder: str, relative: str) -> Option<str> needs { std.sys.Fs } {
     let relative = relative.replace("\\", "/")
     if relative.starts_with("/") || relative.contains(":") { return .None }
     for part in relative.split("/") { if part == ".." { return .None } }
-    let root = std.sys.Fs.resolve(folder) catch { _ => return .None }
-    let full = std.sys.Fs.resolve(std.path.join(root, relative)) catch { _ => return .None }
+    let root = resolve(folder)?
+    let full = resolve(std.path.join(root, relative))?
     let stat = std.sys.Fs.stat(full) catch { _ => return .None }
     if stat.kind is .File && std.path.is_under_in(std.path.host_flavor(), full, root) { .Some(full) } else { .None }
 }
