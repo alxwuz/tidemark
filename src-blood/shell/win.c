@@ -1,6 +1,7 @@
 #include "shell.h"
 
 #include <windows.h>
+#include <ole2.h>
 
 #include <WebView2.h>
 #include <dwmapi.h>
