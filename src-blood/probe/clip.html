@@ -1,0 +1,2 @@
+<!doctype html><video id=v src=clip.mp4 width=200 loop></video><script>v.volume=.5;v.play().catch(e=>parent.postMessage({type:'clip',m:'refused '+e.name},'*'));
+v.onpause=()=>parent.postMessage({type:'clip',m:'PAUSED'},'*');v.onplay=()=>parent.postMessage({type:'clip',m:'play'},'*');setInterval(()=>parent.postMessage({type:'clip',m:'at '+v.currentTime.toFixed(1)},'*'),2000)</script>

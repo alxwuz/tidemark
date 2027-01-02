@@ -1,6 +1,6 @@
-<!doctype html><body><iframe id=f src="http://localhost:1421/player.html" width=300 height=250 allow="autoplay; encrypted-media"></iframe><script>
+<!doctype html><body><iframe id=f src="http://localhost:1421/player.html" width=300 height=250 allow="autoplay; encrypted-media"></iframe><iframe src="http://localhost:1421/clip.html" width=300 height=200 allow="autoplay"></iframe><script>
 const say=t=>webkit.messageHandlers.tide.postMessage(t);
-f.onload=()=>{f.contentWindow.postMessage({to:'tidemark-player',type:'volume',value:50},'http://localhost:1421');f.contentWindow.postMessage({to:'tidemark-player',type:'load',videoId:'M7lc1UVf-VE',listId:null},'http://localhost:1421')};
-let n=0;addEventListener('message',e=>{const m=e.data;if(m.type==='time'){if(n++%6==0)say('time '+m.at.toFixed(1)+' hidden='+document.hidden)}else say(JSON.stringify(m)+' hidden='+document.hidden)});
+f.onload=()=>{f.contentWindow.postMessage({to:'tidemark-player',type:'volume',value:50},'http://localhost:1421');f.contentWindow.postMessage({to:'tidemark-player',type:'load',videoId:'aqz-KE-bpKQ',listId:null},'http://localhost:1421')};
+let n=0;addEventListener('message',e=>{const m=e.data;if(m.type==='clip')say('clip '+m.m);else if(m.type==='time'){if(n++%6==0)say('time '+m.at.toFixed(1)+' hidden='+document.hidden)}else say(JSON.stringify(m)+' hidden='+document.hidden)});
 document.addEventListener('visibilitychange',()=>say('visibility '+document.visibilityState));
 </script>

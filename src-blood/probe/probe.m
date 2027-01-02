@@ -37,12 +37,12 @@ int main(int argc, char **argv) {
         void (^at)(double, NSString *, void (^)(void)) = ^(double t, NSString *name, void (^go)(void)) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(t * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ phase = name; go(); });
         };
-        at(15, @"covered", ^{ [cover orderFront:nil]; });
-        at(30, @"front", ^{ [cover orderOut:nil]; });
-        at(36, @"minimised", ^{ [w miniaturize:nil]; });
-        at(51, @"front", ^{ [w deminiaturize:nil]; });
-        at(57, @"hidden", ^{ [w orderOut:nil]; });
-        at(72, @"end", ^{ exit(0); });
+        at(9, @"covered", ^{ [cover orderFront:nil]; });
+        at(15, @"front", ^{ [cover orderOut:nil]; });
+        at(18, @"minimised", ^{ [w miniaturize:nil]; });
+        at(24, @"front", ^{ [w deminiaturize:nil]; });
+        at(27, @"hidden", ^{ [w orderOut:nil]; });
+        at(33, @"end", ^{ exit(0); });
         [NSApp run];
     }
 }
