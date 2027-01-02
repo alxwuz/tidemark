@@ -314,7 +314,7 @@
       ]}
       onchange={(motion) => store.set({ motion })}
     />
-    <p class="quiet note">Backgrounds stop when the window is minimised or hidden.</p>
+    <p class="quiet note">Backgrounds stop moving when you can't see the window. Their sound plays on.</p>
   </section>
 </Drawer>
 

@@ -13,7 +13,12 @@
   // "<folder>/<page>": the folder is private to the app, the page is not.
   const page = $derived(bg.file.split('/').slice(1).map(encodeURIComponent).join('/'));
   // With reduced motion it gets a moment to draw itself, then holds still.
-  const paused = $derived(!store.visible || (store.calm && settled));
+  const still = $derived(store.calm && settled);
+  const sound = $derived(live && store.settings.wallpaper_sound && !still ? store.settings.wallpaper_volume ** 2 : 0);
+  // Out of sight, nothing is drawn. But a wallpaper that hears it is paused
+  // also stops its sound, so one with sound on is not told.
+  const halted = $derived(!store.visible || still);
+  const paused = $derived(halted && sound === 0);
 
   const clickable = $derived(live && bg.clicks && store.settings.wallpaper_clicks);
 
@@ -40,14 +45,13 @@
   }
   $effect(tellOptions);
 
-  const sound = $derived(live && store.settings.wallpaper_sound && !paused ? store.settings.wallpaper_volume ** 2 : 0);
   const tellSound = () => send({ sound });
   $effect(tellSound);
 
   /** The frame ignores the mouse so the app keeps it, and passes it on instead. */
   let moved = false;
   function point(e: PointerEvent) {
-    if (paused || moved) return;
+    if (halted || moved) return;
     moved = true;
     requestAnimationFrame(() => {
       moved = false;
@@ -73,7 +77,7 @@
 
   // The wallpaper draws only when told to, see wallpaper_bridge.js.
   $effect(() => {
-    if (paused) return;
+    if (halted) return;
     const pacer = new Pacer();
     let id = 0;
     const loop = (now: number) => {
