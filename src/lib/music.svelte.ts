@@ -4,6 +4,7 @@ import { store } from './store.svelte';
 import { errorText, type Track } from './youtube';
 
 const PLAYING = 1;
+const PAUSED = 2;
 const BUFFERING = 3;
 
 /** What is playing. The YouTube player itself lives in Player.svelte. */
@@ -36,6 +37,11 @@ class Music {
   /** Why the app paused the music. It resumes once no reason is left. */
   #paused = new Set<string>();
   #waiting = 0;
+  /** Whether it should be playing, as far as the user and the app asked. */
+  #wanted = false;
+  /** When nobody could see the window any more, and how often we pressed play since. */
+  #left = 0;
+  #tries = 0;
 
   /** Moves something down (or up) past the bar if they would overlap. */
   clear(x: number, y: number, w: number, h: number, up = false): number {
@@ -74,6 +80,7 @@ class Music {
   stop() {
     clearTimeout(this.#waiting);
     this.track = null;
+    this.#wanted = false;
     this.problem = '';
     this.stuck = false;
     this.now = { state: -1, videoId: '', title: '', author: '', index: 0, count: 0 };
@@ -81,6 +88,7 @@ class Music {
 
   toggle() {
     this.#paused.clear();
+    this.#wanted = !this.playing;
     this.send(this.playing ? 'pause' : 'play');
   }
 
@@ -96,11 +104,35 @@ class Music {
     if (on) {
       if (this.playing || this.#paused.size) {
         this.#paused.add(reason);
+        this.#wanted = false;
         this.send('pause');
       }
     } else if (this.#paused.delete(reason) && !this.#paused.size) {
+      this.#wanted = true;
       this.send('play');
     }
+  }
+
+  /** The window was covered, minimised or closed to the tray, or is back. */
+  away(on: boolean) {
+    this.#left = on ? Date.now() : 0;
+    this.#tries = 0;
+  }
+
+  /**
+   * YouTube pauses itself when the window goes out of sight. Right after that,
+   * press play again. A later pause was the user's, such as with a media key.
+   */
+  #keepOn() {
+    setTimeout(() => {
+      if (this.now.state !== PAUSED || !this.#wanted) return;
+      if (this.#left && Date.now() - this.#left < 10_000 && this.#tries < 3) {
+        this.#tries++;
+        this.send('play');
+      } else {
+        this.#wanted = false;
+      }
+    }, 400);
   }
 
   receive(e: MessageEvent) {
@@ -114,7 +146,10 @@ class Music {
       if (m.state === PLAYING) {
         this.problem = '';
         this.stuck = false;
+        // A late answer from before the app paused it does not count.
+        if (!this.#paused.size) this.#wanted = true;
       }
+      if (m.state === PAUSED) this.#keepOn();
       // A finished single song moves on through the saved list.
       if (m.state === 0 && !this.inList && this.canStep) this.step(1);
     } else if (m.type === 'error') {

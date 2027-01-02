@@ -222,7 +222,7 @@ fn run_clock(app: AppHandle) {
             announce(&app, &e, &snapshot);
         }
         if let Some(w) = app.get_webview_window("main") {
-            let now = w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false);
+            let now = w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false) && !cover::covered(&w);
             if now != visible {
                 visible = now;
                 let _ = app.emit("visible", now);
@@ -267,6 +267,51 @@ mod activity {
 
     #[cfg(not(target_os = "macos"))]
     pub fn set_running(_: bool) {}
+}
+
+/// On a Mac, a window behind others counts as hidden, and YouTube then stops its
+/// music. So the page is told it stays visible, and the app itself watches for
+/// covered windows, to stop the background.
+mod cover {
+    #[cfg(target_os = "macos")]
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[cfg(target_os = "macos")]
+    static COVERED: AtomicBool = AtomicBool::new(false);
+
+    #[cfg(target_os = "macos")]
+    pub fn keep_page_visible(w: &tauri::WebviewWindow) -> tauri::Result<()> {
+        use objc2::{msg_send, runtime::AnyObject, sel};
+        w.with_webview(|v| {
+            // SAFETY: Tauri runs this on the main thread, with its live WKWebView.
+            unsafe {
+                let view = &*(v.inner() as *const AnyObject);
+                // Not a public function, so it may go away.
+                let known: bool = msg_send![view, respondsToSelector: sel!(_setWindowOcclusionDetectionEnabled:)];
+                if known {
+                    let _: () = msg_send![view, _setWindowOcclusionDetectionEnabled: false];
+                }
+            }
+        })
+    }
+
+    /// Asks the main thread, and answers with what it said last time.
+    #[cfg(target_os = "macos")]
+    pub fn covered(w: &tauri::WebviewWindow) -> bool {
+        use objc2::{msg_send, runtime::AnyObject};
+        let _ = w.with_webview(|v| {
+            const VISIBLE: usize = 1 << 1;
+            // SAFETY: as above, and the window lives as long as its view.
+            let state: usize = unsafe { msg_send![&*(v.ns_window() as *const AnyObject), occlusionState] };
+            COVERED.store(state & VISIBLE == 0, Ordering::Relaxed);
+        });
+        COVERED.load(Ordering::Relaxed)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn covered(_: &tauri::WebviewWindow) -> bool {
+        false
+    }
 }
 
 pub fn show_main(app: &AppHandle) {
@@ -722,6 +767,10 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            if let Some(w) = app.get_webview_window("main") {
+                log(cover::keep_page_visible(&w));
+            }
             let handle = app.handle().clone();
             let dir = app.path().app_data_dir()?;
             let media_dir = dir.join("backgrounds");
