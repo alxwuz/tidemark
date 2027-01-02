@@ -29,14 +29,15 @@ Picture start
 Expect 'the app stays open' (-not $app.HasExited) $app.ExitCode
 Expect 'its window is there' ($app.MainWindowTitle -eq 'Tidemark') $app.MainWindowTitle
 Shortcut
-$s = Saved; Expect 'the shortcut starts the timer' ($s -match '"running"') $s
 Picture running
 Shortcut
-$s = Saved; Expect 'the shortcut pauses it' ($s -match '"paused"') $s
 $second = Start-Process $exe -PassThru
 Start-Sleep 3
 Expect 'a second start only shows the first' $second.HasExited 'still open'
 $app.CloseMainWindow() | Out-Null
 Start-Sleep 4
 Expect 'closing the window ends the app' $app.HasExited 'still open'
+# The app keeps its database to itself while it is open.
+$s = Saved
+Expect 'the shortcut started and paused the timer' ($s -match '"paused"' -and $s -notmatch '"left_ms":1500000') $s
 exit $script:bad
