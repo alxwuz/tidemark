@@ -1,0 +1,120 @@
+name: Blood
+
+# Builds the Blood version of the app, which lives in src-blood.
+on:
+  push:
+    branches: [blood]
+  # The "Run workflow" button. It makes a test release out of the blood branch.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blood-${{ github.event_name }}-${{ github.ref }}
+  # Never stop a release half way.
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+env:
+  BLOOD_VERSION: 0.0.27
+
+jobs:
+  mac:
+    name: macOS
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && 'blood' || github.sha }}
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install Blood
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: pnpm install --frozen-lockfile
+      - run: blood test --all-reaching --all-errors
+        working-directory: src-blood
+      - run: src-blood/bundle-mac.sh
+
+      # Proof that the packaged app opens and works, with pictures of it.
+      - name: Try the app
+        run: src-blood/try-mac.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Tidemark-macOS
+          path: |
+            src-blood/out/*.dmg
+            src-blood/out/*.png
+            src-blood/out/*.txt
+
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && 'blood' || github.sha }}
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install Blood
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          Invoke-WebRequest https://blood-lang.org/install.ps1 -OutFile install.ps1
+          ./install.ps1 -Version $env:BLOOD_VERSION -InstallRoot C:\blood -NoPathUpdate
+          Remove-Item install.ps1
+          "C:\blood\bin", "C:\Program Files\LLVM\bin" >> $env:GITHUB_PATH
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
+      - run: pnpm install --frozen-lockfile
+      - run: blood test --all-reaching --all-errors
+        working-directory: src-blood
+      - run: src-blood/bundle-win.ps1
+
+      # Proof that the packaged app opens and works, with pictures of it.
+      - name: Try the app
+        run: src-blood/try-win.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Tidemark-Windows
+          path: |
+            src-blood/out/*-setup.exe
+            src-blood/out/*.png
+
+  release:
+    needs: [mac, windows]
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: blood
+      - uses: actions/download-artifact@v5
+        with:
+          path: files
+      # A test release, so the normal download stays as it is.
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^ *version: "\(.*\)"/\1/p' src-blood/package.blood | head -1)
+          find files -type f \( -name '*.dmg' -o -name '*-setup.exe' \) -print0 |
+            xargs -0 gh release create "v$version" --prerelease --target "$(git rev-parse HEAD)" \
+              --title "Tidemark $version" --notes-file "docs/releases/$version.md"
