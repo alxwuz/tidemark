@@ -19,6 +19,7 @@
   const away = $derived(s.video_hidden && !music.problem && !music.stuck);
 
   $effect(() => music.send('volume', { value: music.volume }));
+  $effect(() => music.away(!store.visible));
   $effect(() => {
     const on = store.onBreak && s.music_on_break === 'pause';
     untrack(() => music.hold('break', on));
