@@ -127,13 +127,18 @@ pub fn with_ending(path: str, ext: str) -> str {
     "${path[..cut]}.$ext"
 }
 
+/// A Windows path with "/" between its folders, as the path functions expect.
+/// Windows itself takes both.
+pub fn slashes(path: str) -> str {
+    if !(std.os.target() is .Windows) { return "$path" }
+    // "\\?\C:\..." is another way to write "C:\...", and allows only "\".
+    let plain = if path.starts_with("\\\\?\\") && !path.starts_with("\\\\?\\UNC") { path.replace("\\\\?\\", "") } else { "$path" }
+    if plain.starts_with("\\\\?\\") { plain } else { plain.replace("\\", "/") }
+}
+
 /// The real path of something that exists.
 pub fn resolve(path: str) -> Option<str> needs { std.sys.Fs } {
-    let full = (try std.sys.Fs.resolve(path)).ok()?
-    // Windows answers with "\\?\C:\...", where "/" does not split folders.
-    if !(std.os.target() is .Windows) || !full.starts_with("\\\\?\\") || full.starts_with("\\\\?\\UNC") { return .Some(full) }
-    let plain: str = full[4..].clone()
-    .Some(plain.replace("\\", "/"))
+    .Some(slashes((try std.sys.Fs.resolve(path)).ok()?))
 }
 
 /// Joins a path written by someone else, refusing anything outside the folder.
@@ -152,11 +157,11 @@ pub fn steam_folder() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
     let roots: Vec<str> = []
     if std.os.target() is .Windows {
         for name in ["ProgramFiles(x86)", "ProgramFiles"] {
-            if std.sys.Env.var_non_empty(name) is .Some(p) { roots.push(std.path.join(p, "Steam")) }
+            if std.sys.Env.var_non_empty(name) is .Some(p) { roots.push(std.path.join(slashes(p), "Steam")) }
         }
         for drive in ["C", "D", "E", "F"] {
-            roots.push("$drive:\\SteamLibrary")
-            roots.push("$drive:\\Steam")
+            roots.push("$drive:/SteamLibrary")
+            roots.push("$drive:/Steam")
         }
     } else if std.sys.Env.var_non_empty("HOME") is .Some(home) {
         roots.push(std.path.join(home, "Library/Application Support/Steam"))

@@ -465,7 +465,7 @@ fn live(mut c: Core, files: std.sync.Shared<std.sync.Mutex<Map<i64, str>>>, todo
 fn data_dir() -> str needs { std.sys.Env } {
     let home = std.sys.Env.var_non_empty("HOME") ?? ""
     let base = match std.os.target() {
-        .Windows => std.sys.Env.var_non_empty("APPDATA") ?? ""
+        .Windows => tidemark.wallpaper.slashes(std.sys.Env.var_non_empty("APPDATA") ?? "")
         .MacOs => std.path.join(home, "Library/Application Support")
         _ => std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? std.path.join(home, ".local/share")
     }
@@ -577,7 +577,7 @@ fn brain(dir: str, media: str, steam: str, setup: tidemark.server.Setup, key: st
 /// The page and the wallpaper player, which come with the app.
 fn resources() -> str needs { std.sys.Env, std.os.Libc } {
     if std.sys.Env.var_non_empty("TIDEMARK_RESOURCES") is .Some(r) { return r }
-    let exe = std.os.self_path() ?? ""
+    let exe = tidemark.wallpaper.slashes(std.os.self_path() ?? "")
     let dir = std.path.parent(exe) ?? "."
     if std.os.target() is .MacOs { std.path.join(std.path.parent(dir) ?? dir, "Resources") } else { std.path.join(dir, "resources") }
 }

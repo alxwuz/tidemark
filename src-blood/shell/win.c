@@ -60,6 +60,8 @@ struct Paths {
 static void add_path(struct Paths *p, const wchar_t *path) {
     char *text = narrow(path);
     size_t n = strlen(text) + 1;
+    // Blood splits paths at "/".
+    for (char *c = text; *c; c++) if (*c == '\\') *c = '/';
     p->bytes = realloc(p->bytes, p->len + n);
     if (!p->bytes) abort();
     memcpy(p->bytes + p->len, text, n);
